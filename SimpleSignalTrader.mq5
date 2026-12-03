@@ -33,6 +33,8 @@ input double LotSize         = 0.01;
 input int    MagicNumber     = 12345;
 input int    PollSeconds     = 1;              // check every second
 input int    PendingOrderExpiryMinutes = 120; // 0 disables expiry; pending orders older than this are removed
+input int    HoldSignalExpiryMinutes = 120;   // 0 disables expiry; queued signals older than this are removed
+input int    EntryOffsetPoints = 2;           // limit entry distance from entry_min/entry_max in points (0 disables offset)
 input double TPShiftDistance = 1.00;           // shift TP to the next level when current TP is within this price distance
 input double TrailingStopPrice = 7.00;        // fixed gold price distance in XAUUSD price units (0 disables trailing)
 input double BreakEvenDistance = 7.00;         // distance required before moving SL to break-even
@@ -44,6 +46,210 @@ string  g_processedSignalIds[];
 long    g_tpOrderTickets[];
 string  g_tpLevelLists[];
 int     g_tpIndexes[];
+ulong   g_signalOrderTickets[];
+string  g_signalOrderIds[];
+
+struct PendingSignal
+{
+   string signalId;
+   string signalLine;
+   string side;
+   string symbol;
+   double entryMin;
+   double entryMax;
+   double sl;
+   double tp;
+   datetime createdAt;
+   datetime expiryAt;
+};
+
+PendingSignal g_pendingSignals[];
+
+void WriteEALog(const string message)
+{
+   int handle = FileOpen("ea_trade_log.txt", FILE_READ | FILE_WRITE | FILE_TXT | FILE_ANSI);
+   if(handle == INVALID_HANDLE)
+      handle = FileOpen("ea_trade_log.txt", FILE_WRITE | FILE_TXT | FILE_ANSI);
+   if(handle == INVALID_HANDLE)
+      return;
+
+   FileSeek(handle, 0, SEEK_END);
+   string line = TimeToString(TimeCurrent(), TIME_DATE|TIME_SECONDS) + " | " + message + "\n";
+   FileWriteString(handle, line);
+   FileClose(handle);
+}
+
+string GetSignalHistoryFileName(const string signalId)
+{
+   string safeId = "";
+   for(int i = 0; i < StringLen(signalId); i++)
+   {
+      ushort character = StringGetCharacter(signalId, i);
+      bool safeCharacter = ((character >= 'a' && character <= 'z') ||
+                            (character >= '0' && character <= '9') ||
+                            character == '-');
+      if(safeCharacter)
+         safeId += StringSubstr(signalId, i, 1);
+      else
+         safeId += "~" + StringFormat("%04X", (int)character);
+   }
+   return("signal_" + safeId + ".log");
+}
+
+void WriteSignalHistory(const string signalId, const string message)
+{
+   if(StringLen(signalId) == 0)
+      return;
+
+   string fileName = GetSignalHistoryFileName(signalId);
+   int handle = INVALID_HANDLE;
+   if(FileIsExist(fileName))
+      handle = FileOpen(fileName, FILE_READ | FILE_WRITE | FILE_TXT | FILE_ANSI);
+   else
+      handle = FileOpen(fileName, FILE_WRITE | FILE_TXT | FILE_ANSI);
+   if(handle == INVALID_HANDLE)
+   {
+      Print("SimpleSignalTrader: could not open per-signal history -> ", fileName, " error=", GetLastError());
+      return;
+   }
+
+   FileSeek(handle, 0, SEEK_END);
+   FileWriteString(handle, TimeToString(TimeCurrent(), TIME_DATE|TIME_SECONDS) + " | " + message + "\n");
+   FileClose(handle);
+}
+
+void WriteSignalEvent(const string signalId, const string message)
+{
+   WriteEALog(message);
+   WriteSignalHistory(signalId, message);
+}
+
+string GetSignalIdForTicket(const ulong ticket)
+{
+   for(int i = 0; i < ArraySize(g_signalOrderTickets); i++)
+   {
+      if(g_signalOrderTickets[i] == ticket)
+         return(g_signalOrderIds[i]);
+   }
+   return("");
+}
+
+void WriteSignalHistoryForTicket(const ulong ticket, const string message)
+{
+   for(int i = 0; i < ArraySize(g_signalOrderTickets); i++)
+   {
+      if(g_signalOrderTickets[i] == ticket)
+         WriteSignalHistory(g_signalOrderIds[i], message + "|signalId=" + g_signalOrderIds[i]);
+   }
+}
+
+void WriteSignalEventForTicket(const ulong ticket, const string message)
+{
+   WriteEALog(message);
+   WriteSignalHistoryForTicket(ticket, message);
+}
+
+void SaveSignalTicketMapping(const ulong ticket, const string signalId)
+{
+   if(ticket == 0 || StringLen(signalId) == 0)
+      return;
+
+   for(int i = 0; i < ArraySize(g_signalOrderTickets); i++)
+   {
+      if(g_signalOrderTickets[i] == ticket && g_signalOrderIds[i] == signalId)
+         return;
+   }
+   int size = ArraySize(g_signalOrderTickets);
+   ArrayResize(g_signalOrderTickets, size + 1);
+   ArrayResize(g_signalOrderIds, size + 1);
+   g_signalOrderTickets[size] = ticket;
+   g_signalOrderIds[size] = signalId;
+
+   int handle = INVALID_HANDLE;
+   if(FileIsExist("signal_ticket_map.txt"))
+      handle = FileOpen("signal_ticket_map.txt", FILE_READ | FILE_WRITE | FILE_TXT | FILE_ANSI);
+   else
+      handle = FileOpen("signal_ticket_map.txt", FILE_WRITE | FILE_TXT | FILE_ANSI);
+   if(handle == INVALID_HANDLE)
+   {
+      Print("SimpleSignalTrader: could not persist signal ticket mapping ticket=", ticket, " error=", GetLastError());
+      WriteSignalHistory(signalId, "ticket_mapping_failed|ticket=" + IntegerToString((int)ticket));
+      return;
+   }
+
+   FileSeek(handle, 0, SEEK_END);
+   FileWriteString(handle, IntegerToString((int)ticket) + "|" + signalId + "\n");
+   FileClose(handle);
+}
+
+void CopySignalTicketMappings(const ulong sourceTicket, const ulong targetTicket)
+{
+   if(sourceTicket == 0 || targetTicket == 0 || sourceTicket == targetTicket)
+      return;
+
+   int mappingCount = ArraySize(g_signalOrderTickets);
+   for(int i = 0; i < mappingCount; i++)
+   {
+      if(g_signalOrderTickets[i] == sourceTicket)
+         SaveSignalTicketMapping(targetTicket, g_signalOrderIds[i]);
+   }
+}
+
+void LoadSignalTicketMappings()
+{
+   if(!FileIsExist("signal_ticket_map.txt"))
+      return;
+
+   int handle = FileOpen("signal_ticket_map.txt", FILE_READ | FILE_TXT | FILE_ANSI);
+   if(handle == INVALID_HANDLE)
+   {
+      Print("SimpleSignalTrader: could not read signal ticket mappings error=", GetLastError());
+      return;
+   }
+
+   while(!FileIsEnding(handle))
+   {
+      string line = FileReadString(handle);
+      string parts[];
+      if(StringSplit(line, '|', parts) != 2)
+         continue;
+
+      ulong ticket = (ulong)StringToInteger(parts[0]);
+      string signalId = parts[1];
+      if(ticket == 0 || StringLen(signalId) == 0)
+         continue;
+
+      bool found = false;
+      for(int i = 0; i < ArraySize(g_signalOrderTickets); i++)
+      {
+         if(g_signalOrderTickets[i] == ticket && g_signalOrderIds[i] == signalId)
+         {
+            found = true;
+            break;
+         }
+      }
+      if(!found)
+      {
+         int size = ArraySize(g_signalOrderTickets);
+         ArrayResize(g_signalOrderTickets, size + 1);
+         ArrayResize(g_signalOrderIds, size + 1);
+         g_signalOrderTickets[size] = ticket;
+         g_signalOrderIds[size] = signalId;
+      }
+   }
+   FileClose(handle);
+}
+
+void LogStopDecision(const string message, const ulong ticket = 0)
+{
+   Print("SimpleSignalTrader: ", message);
+   if(ticket > 0 && PositionSelectByTicket(ticket))
+   {
+      ulong positionId = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      CopySignalTicketMappings(positionId, ticket);
+   }
+   WriteSignalEventForTicket(ticket, message);
+}
 
 int FindTpRecordIndex(const long ticket)
 {
@@ -138,7 +344,18 @@ void AdvanceTpIfCloseToMarket(const ulong ticket, const ENUM_POSITION_TYPE posTy
             " to=", DoubleToString(nextTarget, Digits()),
             " market=", DoubleToString(currentPrice, Digits()),
             " distance=", DoubleToString(distance, Digits()));
+      WriteSignalEventForTicket(ticket,
+                                "tp_advanced|ticket=" + IntegerToString((int)ticket) +
+                                "|from=" + DoubleToString(activeTarget, Digits()) +
+                                "|to=" + DoubleToString(nextTarget, Digits()) +
+                                "|market=" + DoubleToString(currentPrice, Digits()) +
+                                "|distance=" + DoubleToString(distance, Digits()));
    }
+   else
+      WriteSignalEventForTicket(ticket,
+                                "tp_advance_failed|ticket=" + IntegerToString((int)ticket) +
+                                "|retcode=" + IntegerToString((int)trade.ResultRetcode()) +
+                                "|comment=" + trade.ResultComment());
 }
 
 void UpdateTpProgressForAllPositions()
@@ -170,6 +387,134 @@ string GetTradeSymbol()
    return(_Symbol);
 }
 
+void LogTradeSnapshot(const ulong ticket, const string symbol, const string side, const double openPrice, const double currentPrice, const double profit, const double profitPoints, const double sl, const double tp, const string status)
+{
+   if(ticket <= 0)
+      return;
+
+   double safeOpen = openPrice > 0 ? openPrice : currentPrice;
+   double safeCurrent = currentPrice > 0 ? currentPrice : safeOpen;
+   double safeProfit = profit;
+   double safePoints = profitPoints;
+   string event = "trade_snapshot|ticket=" + IntegerToString((int)ticket) +
+                  "|symbol=" + symbol +
+                  "|side=" + side +
+                  "|open_price=" + DoubleToString(safeOpen, Digits()) +
+                  "|current_price=" + DoubleToString(safeCurrent, Digits()) +
+                  "|profit=" + DoubleToString(safeProfit, 2) +
+                  "|profit_points=" + DoubleToString(safePoints, 2) +
+                  "|sl=" + DoubleToString(sl, Digits()) +
+                  "|tp=" + DoubleToString(tp, Digits()) +
+                  "|status=" + status;
+   WriteEALog(event);
+}
+
+void UpdateObservedPositionLog()
+{
+   static datetime lastSample = 0;
+   datetime sampleTime = TimeCurrent();
+   if(sampleTime == lastSample) return;
+   lastSample = sampleTime;
+   string tradeSymbol = GetTradeSymbol();
+   static ulong lastObservedTickets[];
+   ulong currentTickets[];
+   int total = PositionsTotal();
+   int activeCount = 0;
+
+   for(int i = 0; i < total; i++)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0)
+         continue;
+      if(!PositionSelectByTicket(ticket))
+         continue;
+      if(PositionGetString(POSITION_SYMBOL) != tradeSymbol)
+         continue;
+
+      ulong positionId = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      CopySignalTicketMappings(positionId, ticket);
+
+      bool observedPreviously = false;
+      for(int j = 0; j < ArraySize(lastObservedTickets); j++)
+      {
+         if(lastObservedTickets[j] == ticket)
+         {
+            observedPreviously = true;
+            break;
+         }
+      }
+
+      ArrayResize(currentTickets, activeCount + 1);
+      currentTickets[activeCount] = ticket;
+      activeCount++;
+
+      ENUM_POSITION_TYPE posType = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
+      string side = (posType == POSITION_TYPE_BUY) ? "BUY" : "SELL";
+      double openPrice = PositionGetDouble(POSITION_PRICE_OPEN);
+      double currentPrice = (posType == POSITION_TYPE_BUY) ? SymbolInfoDouble(tradeSymbol, SYMBOL_BID) : SymbolInfoDouble(tradeSymbol, SYMBOL_ASK);
+      double profit = PositionGetDouble(POSITION_PROFIT);
+      double profitPoints = 0.0;
+      double pointSize = SymbolInfoDouble(tradeSymbol, SYMBOL_POINT);
+      if(pointSize > 0)
+         profitPoints = ((currentPrice - openPrice) / pointSize) * ((posType == POSITION_TYPE_BUY) ? 1.0 : -1.0);
+
+      LogTradeSnapshot(ticket, tradeSymbol, side, openPrice, currentPrice, profit, profitPoints,
+                       PositionGetDouble(POSITION_SL), PositionGetDouble(POSITION_TP), "OPEN");
+      if(!observedPreviously)
+         WriteSignalHistoryForTicket(ticket,
+                                     "position_observed_open|ticket=" + IntegerToString((int)ticket) +
+                                     "|symbol=" + tradeSymbol +
+                                     "|side=" + side +
+                                     "|open_price=" + DoubleToString(openPrice, Digits()) +
+                                     "|current_price=" + DoubleToString(currentPrice, Digits()) +
+                                     "|sl=" + DoubleToString(PositionGetDouble(POSITION_SL), Digits()) +
+                                     "|tp=" + DoubleToString(PositionGetDouble(POSITION_TP), Digits()));
+   }
+
+   for(int i = 0; i < ArraySize(lastObservedTickets); i++)
+   {
+      bool stillOpen = false;
+      for(int j = 0; j < ArraySize(currentTickets); j++)
+      {
+         if(lastObservedTickets[i] == currentTickets[j])
+         {
+            stillOpen = true;
+            break;
+         }
+      }
+
+      if(!stillOpen)
+      {
+         ulong ticket = lastObservedTickets[i];
+         HistorySelect(TimeCurrent() - 86400 * 30, TimeCurrent());
+         double closePrice = 0.0, realized = 0.0;
+         datetime closeTime = 0;
+         for(int d = HistoryDealsTotal() - 1; d >= 0; d--)
+         {
+            ulong deal = HistoryDealGetTicket(d);
+            if(deal == 0 || (ulong)HistoryDealGetInteger(deal, DEAL_POSITION_ID) != ticket) continue;
+            ENUM_DEAL_ENTRY entry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(deal, DEAL_ENTRY);
+            if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY)
+            {
+               datetime dt = (datetime)HistoryDealGetInteger(deal, DEAL_TIME);
+               if(dt >= closeTime) { closeTime = dt; closePrice = HistoryDealGetDouble(deal, DEAL_PRICE); }
+               realized += HistoryDealGetDouble(deal, DEAL_PROFIT) + HistoryDealGetDouble(deal, DEAL_SWAP) + HistoryDealGetDouble(deal, DEAL_COMMISSION);
+            }
+         }
+         string closeEvent = "position_closed|ticket=" + IntegerToString((int)ticket) +
+                             "|close_price=" + DoubleToString(closePrice, Digits()) +
+                             "|realized_profit=" + DoubleToString(realized, 2) +
+                             "|close_time=" + TimeToString(closeTime, TIME_DATE|TIME_SECONDS) +
+                             "|status=CLOSED";
+         WriteSignalEventForTicket(ticket, closeEvent);
+      }
+   }
+
+   ArrayResize(lastObservedTickets, activeCount);
+   for(int i = 0; i < activeCount; i++)
+      lastObservedTickets[i] = currentTickets[i];
+}
+
 void UpdateBreakEvenStops()
 {
    string tradeSymbol = GetTradeSymbol();
@@ -192,45 +537,103 @@ void UpdateBreakEvenStops()
       double ask = SymbolInfoDouble(tradeSymbol, SYMBOL_ASK);
       double currentPrice = (posType == POSITION_TYPE_BUY) ? bid : ask;
       double profitDistance = (posType == POSITION_TYPE_BUY) ? currentPrice - openPrice : openPrice - currentPrice;
+      string side = (posType == POSITION_TYPE_BUY) ? "BUY" : "SELL";
       if(profitDistance <= 0)
+      {
+         LogStopDecision("stop_decision|manager=BE|ticket=" + IntegerToString((int)ticket) +
+                         "|side=" + side +
+                         "|open=" + DoubleToString(openPrice, Digits()) +
+                         "|bid=" + DoubleToString(bid, Digits()) +
+                         "|ask=" + DoubleToString(ask, Digits()) +
+                         "|current_stop=" + DoubleToString(currentStop, Digits()) +
+                         "|profit_distance=" + DoubleToString(profitDistance, Digits()) +
+                         "|be_distance=" + DoubleToString(BreakEvenDistance, Digits()) +
+                         "|be_step_distance=" + DoubleToString(BreakEvenStepDistance, Digits()) +
+                         "|decision=NO_CHANGE|reason=position_not_in_profit", ticket);
          continue;
+      }
 
       double newStop = currentStop;
-      if(BreakEvenDistance > 0 && profitDistance >= BreakEvenDistance)
+      bool beThresholdMet = (BreakEvenDistance > 0 && profitDistance >= BreakEvenDistance);
+      bool stepThresholdMet = (BreakEvenStepDistance > 0 && profitDistance >= BreakEvenDistance + BreakEvenStepDistance);
+      string beReason = (BreakEvenDistance <= 0) ? "disabled_by_distance" : "threshold_not_met";
+      string stepReason = (BreakEvenStepDistance <= 0) ? "disabled_by_distance" : "threshold_not_met";
+
+      if(beThresholdMet)
       {
          double bePrice = openPrice;
          if(posType == POSITION_TYPE_BUY)
          {
             if(currentStop == 0 || bePrice > currentStop)
+            {
                newStop = bePrice;
+               beReason = "advance_to_entry";
+            }
+            else
+               beReason = "existing_stop_at_or_beyond_entry";
          }
          else if(currentStop == 0 || bePrice < currentStop)
          {
             newStop = bePrice;
+            beReason = "advance_to_entry";
          }
+         else
+            beReason = "existing_stop_at_or_beyond_entry";
       }
 
-      if(BreakEvenStepDistance > 0 && profitDistance >= BreakEvenDistance + BreakEvenStepDistance)
+      double stepPrice = openPrice + ((posType == POSITION_TYPE_BUY) ? BreakEvenStepDistance : -BreakEvenStepDistance);
+      if(stepThresholdMet)
       {
-         double stepPrice = openPrice + ((posType == POSITION_TYPE_BUY) ? BreakEvenStepDistance : -BreakEvenStepDistance);
          if(posType == POSITION_TYPE_BUY)
             newStop = MathMax(newStop, stepPrice);
          else
             newStop = MathMin(newStop, stepPrice);
+         stepReason = "step_threshold_met";
       }
 
       if(newStop > 0 && newStop != currentStop)
       {
+         LogStopDecision("stop_decision|manager=BE|ticket=" + IntegerToString((int)ticket) +
+                         "|side=" + side +
+                         "|open=" + DoubleToString(openPrice, Digits()) +
+                         "|bid=" + DoubleToString(bid, Digits()) +
+                         "|ask=" + DoubleToString(ask, Digits()) +
+                         "|current_price=" + DoubleToString(currentPrice, Digits()) +
+                         "|current_stop=" + DoubleToString(currentStop, Digits()) +
+                         "|profit_distance=" + DoubleToString(profitDistance, Digits()) +
+                         "|be_distance=" + DoubleToString(BreakEvenDistance, Digits()) +
+                         "|be_threshold_met=" + (beThresholdMet ? "true" : "false") +
+                         "|be_reason=" + beReason +
+                         "|be_step_distance=" + DoubleToString(BreakEvenStepDistance, Digits()) +
+                         "|step_threshold=" + DoubleToString(BreakEvenDistance + BreakEvenStepDistance, Digits()) +
+                         "|step_threshold_met=" + (stepThresholdMet ? "true" : "false") +
+                         "|step_candidate=" + DoubleToString(stepPrice, Digits()) +
+                         "|step_reason=" + stepReason +
+                         "|decision=MODIFY|proposed_stop=" + DoubleToString(newStop, Digits()), ticket);
          bool ok = trade.PositionModify(ticket, newStop, takeProfit);
-         Print("SimpleSignalTrader: BE update ticket=", ticket,
-               " oldStop=", DoubleToString(currentStop, Digits()),
-               " newStop=", DoubleToString(newStop, Digits()),
-               " open=", DoubleToString(openPrice, Digits()),
-               " current=", DoubleToString(currentPrice, Digits()),
-               " profitDistance=", DoubleToString(profitDistance, Digits()),
-               " required=", DoubleToString(BreakEvenDistance, Digits()),
-               " success=", ok);
+         LogStopDecision("stop_modify_result|manager=BE|ticket=" + IntegerToString((int)ticket) +
+                         "|success=" + (ok ? "true" : "false") +
+                         "|retcode=" + IntegerToString((int)trade.ResultRetcode()) +
+                         "|retcode_description=" + trade.ResultRetcodeDescription() +
+                         "|requested_stop=" + DoubleToString(newStop, Digits()), ticket);
       }
+      else
+         LogStopDecision("stop_decision|manager=BE|ticket=" + IntegerToString((int)ticket) +
+                         "|side=" + side +
+                         "|open=" + DoubleToString(openPrice, Digits()) +
+                         "|current_price=" + DoubleToString(currentPrice, Digits()) +
+                         "|current_stop=" + DoubleToString(currentStop, Digits()) +
+                         "|profit_distance=" + DoubleToString(profitDistance, Digits()) +
+                         "|be_distance=" + DoubleToString(BreakEvenDistance, Digits()) +
+                         "|be_threshold_met=" + (beThresholdMet ? "true" : "false") +
+                         "|be_reason=" + beReason +
+                         "|be_step_distance=" + DoubleToString(BreakEvenStepDistance, Digits()) +
+                         "|step_threshold=" + DoubleToString(BreakEvenDistance + BreakEvenStepDistance, Digits()) +
+                         "|step_threshold_met=" + (stepThresholdMet ? "true" : "false") +
+                         "|step_candidate=" + DoubleToString(stepPrice, Digits()) +
+                         "|step_reason=" + stepReason +
+                         "|decision=NO_CHANGE|proposed_stop=" + DoubleToString(newStop, Digits()) +
+                         "|reason=no_more_favorable_stop", ticket);
    }
 }
 
@@ -256,31 +659,48 @@ void UpdateStepwiseStopLossManagement()
       double ask = SymbolInfoDouble(tradeSymbol, SYMBOL_ASK);
       double currentPrice = (posType == POSITION_TYPE_BUY) ? bid : ask;
       double profitDistance = (posType == POSITION_TYPE_BUY) ? currentPrice - openPrice : openPrice - currentPrice;
+      string side = (posType == POSITION_TYPE_BUY) ? "BUY" : "SELL";
       double newStop = currentStop;
 
-      if(BreakEvenDistance > 0 && profitDistance >= BreakEvenDistance)
+      bool beThresholdMet = (BreakEvenDistance > 0 && profitDistance >= BreakEvenDistance);
+      bool stepThresholdMet = (BreakEvenStepDistance > 0 && profitDistance >= BreakEvenDistance + BreakEvenStepDistance);
+      string beReason = (BreakEvenDistance <= 0) ? "disabled_by_distance" : "threshold_not_met";
+      string stepReason = (BreakEvenStepDistance <= 0) ? "disabled_by_distance" : "threshold_not_met";
+      if(beThresholdMet)
       {
          double bePrice = openPrice;
          if(posType == POSITION_TYPE_BUY)
          {
             if(currentStop == 0 || bePrice > currentStop)
+            {
                newStop = bePrice;
+               beReason = "advance_to_entry";
+            }
+            else
+               beReason = "existing_stop_at_or_beyond_entry";
          }
          else if(currentStop == 0 || bePrice < currentStop)
          {
             newStop = bePrice;
+            beReason = "advance_to_entry";
          }
+         else
+            beReason = "existing_stop_at_or_beyond_entry";
       }
 
-      if(BreakEvenStepDistance > 0 && profitDistance >= BreakEvenDistance + BreakEvenStepDistance)
+      double stepPrice = openPrice + ((posType == POSITION_TYPE_BUY) ? BreakEvenStepDistance : -BreakEvenStepDistance);
+      if(stepThresholdMet)
       {
-         double stepPrice = openPrice + ((posType == POSITION_TYPE_BUY) ? BreakEvenStepDistance : -BreakEvenStepDistance);
          if(posType == POSITION_TYPE_BUY)
             newStop = MathMax(newStop, stepPrice);
          else
             newStop = MathMin(newStop, stepPrice);
+         stepReason = "step_threshold_met";
       }
 
+      double targetLevel = 0.0;
+      bool targetLevelAvailable = false;
+      bool targetLevelAdvancesStop = false;
       int idx = FindTpRecordIndex((long)ticket);
       if(idx >= 0)
       {
@@ -291,15 +711,20 @@ void UpdateStepwiseStopLossManagement()
             int activeIndex = g_tpIndexes[idx];
             if(activeIndex > 0 && activeIndex < tpCount)
             {
-               double targetLevel = StringToDouble(tpParts[activeIndex - 1]);
+               targetLevel = StringToDouble(tpParts[activeIndex - 1]);
+               targetLevelAvailable = true;
                if(posType == POSITION_TYPE_BUY)
                {
                   if(currentStop == 0 || targetLevel > currentStop)
+                  {
                      newStop = MathMax(newStop, targetLevel);
+                     targetLevelAdvancesStop = true;
+                  }
                }
                else if(currentStop == 0 || targetLevel < currentStop)
                {
                   newStop = MathMin(newStop, targetLevel);
+                  targetLevelAdvancesStop = true;
                }
             }
          }
@@ -307,13 +732,49 @@ void UpdateStepwiseStopLossManagement()
 
       if(newStop > 0 && newStop != currentStop)
       {
+         LogStopDecision("stop_decision|manager=STEPWISE|ticket=" + IntegerToString((int)ticket) +
+                         "|side=" + side +
+                         "|open=" + DoubleToString(openPrice, Digits()) +
+                         "|current_price=" + DoubleToString(currentPrice, Digits()) +
+                         "|current_stop=" + DoubleToString(currentStop, Digits()) +
+                         "|profit_distance=" + DoubleToString(profitDistance, Digits()) +
+                         "|be_distance=" + DoubleToString(BreakEvenDistance, Digits()) +
+                         "|be_threshold_met=" + (beThresholdMet ? "true" : "false") +
+                         "|be_reason=" + beReason +
+                         "|be_step_distance=" + DoubleToString(BreakEvenStepDistance, Digits()) +
+                         "|step_threshold_met=" + (stepThresholdMet ? "true" : "false") +
+                         "|step_candidate=" + DoubleToString(stepPrice, Digits()) +
+                         "|step_reason=" + stepReason +
+                         "|target_level_available=" + (targetLevelAvailable ? "true" : "false") +
+                         "|target_level=" + DoubleToString(targetLevel, Digits()) +
+                         "|target_level_advances_stop=" + (targetLevelAdvancesStop ? "true" : "false") +
+                         "|decision=MODIFY|proposed_stop=" + DoubleToString(newStop, Digits()), ticket);
          bool ok = trade.PositionModify(ticket, newStop, takeProfit);
-         Print("SimpleSignalTrader: stepwise BE+SL update ticket=", ticket,
-               " oldStop=", DoubleToString(currentStop, Digits()),
-               " newStop=", DoubleToString(newStop, Digits()),
-               " targetLevel=", DoubleToString((newStop == openPrice ? openPrice : newStop), Digits()),
-               " success=", ok);
+         LogStopDecision("stop_modify_result|manager=STEPWISE|ticket=" + IntegerToString((int)ticket) +
+                         "|success=" + (ok ? "true" : "false") +
+                         "|retcode=" + IntegerToString((int)trade.ResultRetcode()) +
+                         "|retcode_description=" + trade.ResultRetcodeDescription() +
+                         "|requested_stop=" + DoubleToString(newStop, Digits()), ticket);
       }
+      else
+         LogStopDecision("stop_decision|manager=STEPWISE|ticket=" + IntegerToString((int)ticket) +
+                         "|side=" + side +
+                         "|open=" + DoubleToString(openPrice, Digits()) +
+                         "|current_price=" + DoubleToString(currentPrice, Digits()) +
+                         "|current_stop=" + DoubleToString(currentStop, Digits()) +
+                         "|profit_distance=" + DoubleToString(profitDistance, Digits()) +
+                         "|be_distance=" + DoubleToString(BreakEvenDistance, Digits()) +
+                         "|be_threshold_met=" + (beThresholdMet ? "true" : "false") +
+                         "|be_reason=" + beReason +
+                         "|be_step_distance=" + DoubleToString(BreakEvenStepDistance, Digits()) +
+                         "|step_threshold_met=" + (stepThresholdMet ? "true" : "false") +
+                         "|step_candidate=" + DoubleToString(stepPrice, Digits()) +
+                         "|step_reason=" + stepReason +
+                         "|target_level_available=" + (targetLevelAvailable ? "true" : "false") +
+                         "|target_level=" + DoubleToString(targetLevel, Digits()) +
+                         "|target_level_advances_stop=" + (targetLevelAdvancesStop ? "true" : "false") +
+                         "|decision=NO_CHANGE|proposed_stop=" + DoubleToString(newStop, Digits()) +
+                         "|reason=no_more_favorable_stop", ticket);
    }
 }
 
@@ -331,20 +792,17 @@ void UpdatePositionManagement()
    {
       if(EnableTrailingStop && StopLossStrategy == STOP_LOSS_STRATEGY_TRAILING)
          UpdateTrailingStops();
-      return;
    }
-
-   if(TradeMode == TRADE_MODE_BREAK_EVEN)
+   else if(TradeMode == TRADE_MODE_BREAK_EVEN)
    {
-      return;
    }
-
-   if(TradeMode == TRADE_MODE_STEPWISE)
+   else if(TradeMode == TRADE_MODE_STEPWISE)
    {
       if(StopLossStrategy == STOP_LOSS_STRATEGY_STEPWISE)
          UpdateStepwiseStopLossManagement();
-      return;
    }
+
+   UpdateObservedPositionLog();
 }
 
 bool IsSignalAlreadyProcessed(const string signalId)
@@ -355,6 +813,74 @@ bool IsSignalAlreadyProcessed(const string signalId)
          return(true);
    }
    return(false);
+}
+
+bool IsSignalPending(const string signalId)
+{
+   for(int i = 0; i < ArraySize(g_pendingSignals); i++)
+   {
+      if(g_pendingSignals[i].signalId == signalId)
+         return(true);
+   }
+   return(false);
+}
+
+int FindPendingSignalIndex(const string signalId)
+{
+   for(int i = 0; i < ArraySize(g_pendingSignals); i++)
+   {
+      if(g_pendingSignals[i].signalId == signalId)
+         return(i);
+   }
+   return(-1);
+}
+
+void RemovePendingSignal(const string signalId)
+{
+   int idx = FindPendingSignalIndex(signalId);
+   if(idx < 0)
+      return;
+
+   int last = ArraySize(g_pendingSignals) - 1;
+   if(idx != last)
+      g_pendingSignals[idx] = g_pendingSignals[last];
+   ArrayResize(g_pendingSignals, last);
+}
+
+bool SavePendingSignal(const string signalId, const string side, const string symbol, const double entryMin, const double entryMax, const double sl, const double tp, const string signalLine)
+{
+   if(StringLen(signalId) == 0)
+      return(false);
+   if(IsSignalPending(signalId))
+      return(false);
+
+   datetime now = TimeCurrent();
+   datetime expiry = 0;
+   if(HoldSignalExpiryMinutes > 0)
+      expiry = now + (datetime)(HoldSignalExpiryMinutes * 60);
+   else if(PendingOrderExpiryMinutes > 0)
+      expiry = now + (datetime)(PendingOrderExpiryMinutes * 60);
+
+   int size = ArraySize(g_pendingSignals);
+   ArrayResize(g_pendingSignals, size + 1);
+   g_pendingSignals[size].signalId = signalId;
+   g_pendingSignals[size].signalLine = signalLine;
+   g_pendingSignals[size].side = side;
+   g_pendingSignals[size].symbol = symbol;
+   g_pendingSignals[size].entryMin = entryMin;
+   g_pendingSignals[size].entryMax = entryMax;
+   g_pendingSignals[size].sl = sl;
+   g_pendingSignals[size].tp = tp;
+   g_pendingSignals[size].createdAt = now;
+   g_pendingSignals[size].expiryAt = expiry;
+
+   Print("SimpleSignalTrader: waiting signal signalId=", signalId,
+         " side=", side,
+         " entryMin=", DoubleToString(entryMin, Digits()),
+         " entryMax=", DoubleToString(entryMax, Digits()),
+         " entryOffsetPoints=", EntryOffsetPoints,
+         " expiresAt=", expiry > 0 ? TimeToString(expiry, TIME_DATE|TIME_MINUTES) : "never");
+   return(true);
 }
 
 void AppendProcessedSignalIdToFile(const string signalId)
@@ -396,6 +922,7 @@ void MarkSignalProcessed(const string signalId)
    ArrayResize(g_processedSignalIds, size + 1);
    g_processedSignalIds[size] = signalId;
    AppendProcessedSignalIdToFile(signalId);
+   WriteSignalEvent(signalId, "processed_signal|signalId=" + signalId);
 }
 
 void LoadProcessedSignalIdsFromQueue(const string content)
@@ -447,6 +974,16 @@ void ClearSignalFilesAtStartup()
 int OnInit()
 {
    Print("SimpleSignalTrader: initializing");
+   WriteEALog("ea_log_test|status=active|path=ea_trade_log.txt");
+   WriteEALog("ea_started|status=initializing");
+   LoadSignalTicketMappings();
+   WriteEALog("stop_management_config|trade_mode=" + IntegerToString((int)TradeMode) +
+              "|stop_loss_strategy=" + IntegerToString((int)StopLossStrategy) +
+              "|enable_trailing=" + (EnableTrailingStop ? "true" : "false") +
+              "|trailing_stop_price=" + DoubleToString(TrailingStopPrice, Digits()) +
+              "|zero_trailing_distance_disables=true" +
+              "|break_even_distance=" + DoubleToString(BreakEvenDistance, Digits()) +
+              "|break_even_step_distance=" + DoubleToString(BreakEvenStepDistance, Digits()));
    ClearSignalFilesAtStartup();
 
    string startupContent = ReadSignalFileContent(SignalFileName);
@@ -488,6 +1025,18 @@ void UpdateTrailingStops()
    if(!EnableTrailingStop)
       return;
 
+   if(TrailingStopPrice <= 0)
+   {
+      static bool zeroDistanceLogged = false;
+      if(!zeroDistanceLogged)
+      {
+         LogStopDecision("stop_decision|manager=TRAILING|decision=DISABLED|reason=trailing_stop_price_not_positive|trailing_stop_price=" +
+                         DoubleToString(TrailingStopPrice, Digits()));
+         zeroDistanceLogged = true;
+      }
+      return;
+   }
+
    string tradeSymbol = GetTradeSymbol();
    int total = PositionsTotal();
    for(int i = total - 1; i >= 0; i--)
@@ -509,36 +1058,75 @@ void UpdateTrailingStops()
       double ask = SymbolInfoDouble(tradeSymbol, SYMBOL_ASK);
       double trailDistance = TrailingStopPrice;
       double newStop = currentStop;
+      double profitDistance = 0.0;
+      double candidate = 0.0;
+      bool thresholdMet = false;
+      bool candidateAdvancesStop = false;
+      string side = (posType == POSITION_TYPE_BUY) ? "BUY" : "SELL";
 
       if(posType == POSITION_TYPE_BUY)
       {
-         double profit = bid - openPrice;
-         if(profit > trailDistance)
+         profitDistance = bid - openPrice;
+         thresholdMet = (profitDistance > trailDistance);
+         if(thresholdMet)
          {
-            double candidate = bid - trailDistance;
+            candidate = bid - trailDistance;
             if(currentStop == 0 || candidate > currentStop)
+            {
                newStop = candidate;
+               candidateAdvancesStop = true;
+            }
          }
       }
       else if(posType == POSITION_TYPE_SELL)
       {
-         double profit = openPrice - ask;
-         if(profit > trailDistance)
+         profitDistance = openPrice - ask;
+         thresholdMet = (profitDistance > trailDistance);
+         if(thresholdMet)
          {
-            double candidate = ask + trailDistance;
+            candidate = ask + trailDistance;
             if(currentStop == 0 || candidate < currentStop)
+            {
                newStop = candidate;
+               candidateAdvancesStop = true;
+            }
          }
       }
 
       if(newStop > 0 && newStop != currentStop)
       {
+         LogStopDecision("stop_decision|manager=TRAILING|ticket=" + IntegerToString((int)ticket) +
+                         "|side=" + side +
+                         "|open=" + DoubleToString(openPrice, Digits()) +
+                         "|bid=" + DoubleToString(bid, Digits()) +
+                         "|ask=" + DoubleToString(ask, Digits()) +
+                         "|current_stop=" + DoubleToString(currentStop, Digits()) +
+                         "|profit_distance=" + DoubleToString(profitDistance, Digits()) +
+                         "|trail_distance=" + DoubleToString(trailDistance, Digits()) +
+                         "|threshold_met=" + (thresholdMet ? "true" : "false") +
+                         "|candidate_stop=" + DoubleToString(candidate, Digits()) +
+                         "|candidate_advances_stop=" + (candidateAdvancesStop ? "true" : "false") +
+                         "|decision=MODIFY|proposed_stop=" + DoubleToString(newStop, Digits()), ticket);
          bool ok = trade.PositionModify(ticket, newStop, takeProfit);
-         Print("SimpleSignalTrader: trailing stop updated ticket=", ticket,
-               " oldStop=", DoubleToString(currentStop, Digits()),
-               " newStop=", DoubleToString(newStop, Digits()),
-               " success=", ok);
+         LogStopDecision("stop_modify_result|manager=TRAILING|ticket=" + IntegerToString((int)ticket) +
+                         "|success=" + (ok ? "true" : "false") +
+                         "|retcode=" + IntegerToString((int)trade.ResultRetcode()) +
+                         "|retcode_description=" + trade.ResultRetcodeDescription() +
+                         "|requested_stop=" + DoubleToString(newStop, Digits()), ticket);
       }
+      else
+         LogStopDecision("stop_decision|manager=TRAILING|ticket=" + IntegerToString((int)ticket) +
+                         "|side=" + side +
+                         "|open=" + DoubleToString(openPrice, Digits()) +
+                         "|bid=" + DoubleToString(bid, Digits()) +
+                         "|ask=" + DoubleToString(ask, Digits()) +
+                         "|current_stop=" + DoubleToString(currentStop, Digits()) +
+                         "|profit_distance=" + DoubleToString(profitDistance, Digits()) +
+                         "|trail_distance=" + DoubleToString(trailDistance, Digits()) +
+                         "|threshold_met=" + (thresholdMet ? "true" : "false") +
+                         "|candidate_stop=" + DoubleToString(candidate, Digits()) +
+                         "|candidate_advances_stop=" + (candidateAdvancesStop ? "true" : "false") +
+                         "|decision=NO_CHANGE|reason=" + (thresholdMet ? "candidate_not_more_favorable" : "profit_not_above_trail_distance"), ticket);
    }
 }
 
@@ -577,6 +1165,71 @@ void RemoveExpiredPendingOrders()
          bool ok = trade.OrderDelete(ticket);
          Print("SimpleSignalTrader: removed expired pending order ticket=", ticket,
                " ageSec=", ageSeconds, " success=", ok);
+         string signalId = GetSignalIdForTicket(ticket);
+         WriteSignalEvent(signalId, "pending_order_expiry_delete|ticket=" + IntegerToString((int)ticket) +
+                          "|age_seconds=" + IntegerToString((int)ageSeconds) +
+                          "|success=" + (ok ? "true" : "false") +
+                          "|retcode=" + IntegerToString((int)trade.ResultRetcode()) +
+                          "|comment=" + trade.ResultComment());
+      }
+   }
+}
+
+void CheckPendingSignals()
+{
+   if(ArraySize(g_pendingSignals) == 0)
+      return;
+
+   datetime now = TimeCurrent();
+   string tradeSymbol = GetTradeSymbol();
+
+   for(int i = ArraySize(g_pendingSignals) - 1; i >= 0; i--)
+   {
+      PendingSignal signal = g_pendingSignals[i];
+      if(StringLen(signal.signalId) == 0)
+      {
+         RemovePendingSignal(signal.signalId);
+         continue;
+      }
+
+      if(signal.expiryAt > 0 && now >= signal.expiryAt)
+      {
+         Print("SimpleSignalTrader: expired pending signal signalId=", signal.signalId,
+               " expiredAt=", TimeToString(signal.expiryAt, TIME_DATE|TIME_MINUTES));
+         WriteSignalEvent(signal.signalId, "expired_pending_signal|signalId=" + signal.signalId + "|side=" + signal.side + "|entryMin=" + DoubleToString(signal.entryMin, Digits()) + "|entryMax=" + DoubleToString(signal.entryMax, Digits()));
+         WriteSignalEvent(signal.signalId, "signal_state|signalId=" + signal.signalId + "|status=EXPIRED|side=" + signal.side + "|entryMin=" + DoubleToString(signal.entryMin, Digits()) + "|entryMax=" + DoubleToString(signal.entryMax, Digits()));
+         RemovePendingSignal(signal.signalId);
+         continue;
+      }
+
+      string symbolForSignal = (StringLen(signal.symbol) > 0) ? signal.symbol : tradeSymbol;
+      double ask = SymbolInfoDouble(symbolForSignal, SYMBOL_ASK);
+      double bid = SymbolInfoDouble(symbolForSignal, SYMBOL_BID);
+      bool shouldExecute = false;
+
+      if(StringToUpper(signal.side) == "BUY" || signal.side == "LONG")
+      {
+         shouldExecute = (ask >= signal.entryMin && ask <= signal.entryMax);
+      }
+      else if(StringToUpper(signal.side) == "SELL" || signal.side == "SHORT")
+      {
+         shouldExecute = (bid >= signal.entryMin && bid <= signal.entryMax);
+      }
+
+      if(shouldExecute)
+      {
+         Print("SimpleSignalTrader: pending signal reached entry range signalId=", signal.signalId,
+               " side=", signal.side,
+               " ask=", DoubleToString(ask, Digits()),
+               " bid=", DoubleToString(bid, Digits()),
+               " entryMin=", DoubleToString(signal.entryMin, Digits()),
+               " entryMax=", DoubleToString(signal.entryMax, Digits()),
+               " entryOffsetPoints=", EntryOffsetPoints);
+         WriteSignalEvent(signal.signalId, "pending_triggered|signalId=" + signal.signalId + "|side=" + signal.side + "|ask=" + DoubleToString(ask, Digits()) + "|bid=" + DoubleToString(bid, Digits()));
+         WriteSignalEvent(signal.signalId, "signal_state|signalId=" + signal.signalId + "|status=TRIGGERED|side=" + signal.side + "|chosenEntry=" + DoubleToString((StringToUpper(signal.side) == "BUY" || signal.side == "LONG") ? ask : bid, Digits()));
+
+         ProcessSignalLine(signal.signalLine);
+         RemovePendingSignal(signal.signalId);
       }
    }
 }
@@ -584,6 +1237,7 @@ void RemoveExpiredPendingOrders()
 void OnTimer()
 {
    RemoveExpiredPendingOrders();
+   CheckPendingSignals();
 
    // Always keep monitoring existing positions, even when the signal file is empty.
    // This matters after an EA property change/restart: the trade remains active but the
@@ -602,6 +1256,67 @@ void OnTimer()
       Print("SimpleSignalTrader: detected file update");
       g_lastFileContent = content;
       ProcessSignalFile(content);
+   }
+}
+
+void OnTradeTransaction(const MqlTradeTransaction &trans,
+                        const MqlTradeRequest &request,
+                        const MqlTradeResult &result)
+{
+   if(trans.type == TRADE_TRANSACTION_DEAL_ADD && trans.deal > 0 && HistoryDealSelect(trans.deal))
+   {
+      ulong orderTicket = (ulong)HistoryDealGetInteger(trans.deal, DEAL_ORDER);
+      string signalId = GetSignalIdForTicket(orderTicket);
+      if(StringLen(signalId) > 0)
+      {
+         ulong positionId = (ulong)HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID);
+         if(positionId > 0 && positionId != orderTicket)
+            SaveSignalTicketMapping(positionId, signalId);
+
+         ENUM_DEAL_ENTRY entry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(trans.deal, DEAL_ENTRY);
+         string entryType = "OTHER";
+         if(entry == DEAL_ENTRY_IN)
+            entryType = "IN";
+         else if(entry == DEAL_ENTRY_OUT)
+            entryType = "OUT";
+         else if(entry == DEAL_ENTRY_INOUT)
+            entryType = "INOUT";
+         else if(entry == DEAL_ENTRY_OUT_BY)
+            entryType = "OUT_BY";
+
+         WriteSignalEvent(signalId, "deal_added|order_ticket=" + IntegerToString((int)orderTicket) +
+                          "|deal_ticket=" + IntegerToString((int)trans.deal) +
+                          "|entry=" + entryType +
+                          "|price=" + DoubleToString(HistoryDealGetDouble(trans.deal, DEAL_PRICE), Digits()) +
+                          "|volume=" + DoubleToString(HistoryDealGetDouble(trans.deal, DEAL_VOLUME), 2) +
+                          "|profit=" + DoubleToString(HistoryDealGetDouble(trans.deal, DEAL_PROFIT), 2));
+      }
+   }
+
+   if(trans.type == TRADE_TRANSACTION_ORDER_DELETE && trans.order > 0 && HistoryOrderSelect(trans.order))
+   {
+      if(HistoryOrderGetInteger(trans.order, ORDER_MAGIC) != MagicNumber)
+         return;
+
+      string signalId = GetSignalIdForTicket(trans.order);
+      if(StringLen(signalId) == 0)
+         return;
+
+      ENUM_ORDER_STATE state = (ENUM_ORDER_STATE)HistoryOrderGetInteger(trans.order, ORDER_STATE);
+      string status = "REMOVED";
+      if(state == ORDER_STATE_FILLED)
+         status = "FILLED";
+      else if(state == ORDER_STATE_CANCELED)
+         status = "CANCELED";
+      else if(state == ORDER_STATE_EXPIRED)
+         status = "EXPIRED";
+      else if(state == ORDER_STATE_REJECTED)
+         status = "REJECTED";
+
+      WriteSignalEvent(signalId, "order_history_update|ticket=" + IntegerToString((int)trans.order) +
+                       "|status=" + status +
+                       "|state=" + IntegerToString((int)state) +
+                       "|reason=" + IntegerToString((int)HistoryOrderGetInteger(trans.order, ORDER_REASON)));
    }
 }
 
@@ -664,6 +1379,14 @@ void ProcessSignalFile(const string content)
       if(IsSignalAlreadyProcessed(signalId))
       {
          Print("SimpleSignalTrader: already processed signalId=", signalId, " skipping queued replay.");
+         WriteSignalEvent(signalId, "signal_replay_skipped|reason=already_processed");
+         continue;
+      }
+
+      if(IsSignalPending(signalId))
+      {
+         Print("SimpleSignalTrader: signalId=", signalId, " already pending; skipping duplicate queued replay.");
+         WriteSignalEvent(signalId, "signal_replay_skipped|reason=already_pending");
          continue;
       }
 
@@ -677,17 +1400,26 @@ void ProcessSignalLine(const string line)
 {
    string parts[];
    int partCount = StringSplit(line, '|', parts);
+   string signalId = "";
+   if(partCount > 0)
+   {
+      signalId = parts[0];
+      StringTrimLeft(signalId);
+      StringTrimRight(signalId);
+   }
+   if(StringLen(signalId) > 0)
+      WriteSignalEvent(signalId, "signal_processing|signalId=" + signalId + "|line=" + line);
+
    if(partCount < 13)
    {
       Print("SimpleSignalTrader: invalid signal format, expected id|timestamp|symbol|side|entry_type|entry_min|entry_max|sl|sl_type|tps|tp_type|move_to_be|confidence|raw_text -> ", line);
+      if(StringLen(signalId) > 0)
+         WriteSignalEvent(signalId, "signal_state|signalId=" + signalId + "|status=INVALID_FORMAT|field_count=" + IntegerToString(partCount));
       return;
    }
 
-   string signalId = parts[0];
    string symbol   = parts[2];
    string side     = parts[3];
-   StringTrimLeft(signalId);
-   StringTrimRight(signalId);
    StringTrimLeft(symbol);
    StringTrimRight(symbol);
    StringTrimLeft(side);
@@ -706,6 +1438,7 @@ void ProcessSignalLine(const string line)
    if(!isBuy && !isSell)
    {
       //Print("SimpleSignalTrader: invalid side -> ", side, " rawLine=", line);
+      WriteSignalEvent(signalId, "signal_state|signalId=" + signalId + "|status=REJECTED|reason=INVALID_SIDE|side=" + side);
       return;
    }
 
@@ -713,6 +1446,7 @@ void ProcessSignalLine(const string line)
    if(StringLen(symbol) > 0 && StringLen(tradeSymbol) > 0 && symbol != tradeSymbol)
    {
       Print("SimpleSignalTrader: symbol mismatch, configured trade symbol=", tradeSymbol, " signal symbol=", symbol, " skipping.");
+      WriteSignalEvent(signalId, "signal_state|signalId=" + signalId + "|status=REJECTED|reason=SYMBOL_MISMATCH|signal_symbol=" + symbol + "|configured_symbol=" + tradeSymbol);
       return;
    }
 
@@ -762,21 +1496,39 @@ void ProcessSignalLine(const string line)
 
    if(entryMin > 0 && entryMax > 0 && isLimit)
    {
+      double offsetDistance = (double)EntryOffsetPoints;
+      Print("offsetDistance",offsetDistance);
       if(isBuy)
       {
-         // BUY: choose the highest valid price inside the signal range while staying below the current ask.
-         double upperBound = MathMin(entryMax, ask - minTick);
-         if(upperBound > entryMin)
-            price = upperBound;
+         // BUY: start at entryMax minus the configured point offset.
+         double candidate = entryMax - offsetDistance;
+         if(candidate < entryMin)
+            candidate = entryMin;
+         candidate = NormalizeDouble(candidate, Digits());
+
+         // A Buy Limit must remain below the current ask.
+         if(candidate >= ask - minTick)
+            candidate = 0.0;
+
+         if(candidate >= entryMin && candidate < ask)
+            price = candidate;
          else
             price = 0.0;
       }
       else
       {
-         // SELL: choose the lowest valid price inside the signal range while staying above the current bid.
-         double lowerBound = MathMax(entryMin, bid + minTick);
-         if(lowerBound < entryMax)
-            price = lowerBound;
+         // SELL: start at entryMin plus the configured point offset.
+         double candidate = entryMin + offsetDistance;
+         if(candidate > entryMax)
+            candidate = entryMax;
+         candidate = NormalizeDouble(candidate, Digits());
+
+         // A Sell Limit must remain above the current bid.
+         if(candidate <= bid + minTick)
+            candidate = 0.0;
+
+         if(candidate <= entryMax && candidate > bid)
+            price = candidate;
          else
             price = 0.0;
       }
@@ -792,12 +1544,22 @@ void ProcessSignalLine(const string line)
          " entryType=", entryType,
          " entryMin=", DoubleToString(entryMin, Digits()),
          " entryMax=", DoubleToString(entryMax, Digits()),
+         " entryOffsetPoints=", EntryOffsetPoints,
          " bid=", DoubleToString(bid, Digits()),
          " ask=", DoubleToString(ask, Digits()),
          " sl=", DoubleToString(sl, Digits()),
          " tp=", DoubleToString(tp, Digits()),
          " chosenLimitPrice=", DoubleToString(price, Digits()),
          " volume=", DoubleToString(volume, 2));
+   WriteSignalEvent(signalId, "signal_details|signalId=" + signalId +
+                    "|symbol=" + tradeSymbol +
+                    "|side=" + side +
+                    "|entry_min=" + DoubleToString(entryMin, Digits()) +
+                    "|entry_max=" + DoubleToString(entryMax, Digits()) +
+                    "|chosen_price=" + DoubleToString(price, Digits()) +
+                    "|initial_sl=" + DoubleToString(sl, Digits()) +
+                    "|initial_tp=" + DoubleToString(tp, Digits()) +
+                    "|volume=" + DoubleToString(volume, 2));
 
    if(isLimit && price > 0)
    {
@@ -809,24 +1571,41 @@ void ProcessSignalLine(const string line)
 
    if(isLimit && price <= 0)
    {
-      Print("SimpleSignalTrader: no valid limit price for this market condition. Signal range was entryMin=",
-            DoubleToString(entryMin, Digits()), " entryMax=",
-            DoubleToString(entryMax, Digits()), " ask=",
-            DoubleToString(ask, Digits()), " bid=",
-            DoubleToString(bid, Digits()), " side=", side,
-            ". Skipping order to avoid Exness invalid limit rejection.");
+      Print("SimpleSignalTrader: no valid limit price for this market condition. Holding signal until market enters range. signalId=",
+            signalId,
+            " side=", side,
+            " entryMin=", DoubleToString(entryMin, Digits()),
+            " entryMax=", DoubleToString(entryMax, Digits()),
+            " ask=", DoubleToString(ask, Digits()),
+            " bid=", DoubleToString(bid, Digits()));
+
+      if(SavePendingSignal(signalId, side, tradeSymbol, entryMin, entryMax, sl, tp, line))
+      {
+         Print("SimpleSignalTrader: queued pending signal for later execution. holdExpiryMinutes=", HoldSignalExpiryMinutes > 0 ? HoldSignalExpiryMinutes : PendingOrderExpiryMinutes);
+         WriteSignalEvent(signalId, "queued_pending_signal|signalId=" + signalId + "|side=" + side + "|entryMin=" + DoubleToString(entryMin, Digits()) + "|entryMax=" + DoubleToString(entryMax, Digits()) + "|entryOffsetPoints=" + IntegerToString(EntryOffsetPoints) + "|holdExpiryMinutes=" + IntegerToString(HoldSignalExpiryMinutes > 0 ? HoldSignalExpiryMinutes : PendingOrderExpiryMinutes));
+         WriteSignalEvent(signalId, "signal_state|signalId=" + signalId + "|status=QUEUED_PENDING|side=" + side + "|entryMin=" + DoubleToString(entryMin, Digits()) + "|entryMax=" + DoubleToString(entryMax, Digits()) + "|entryOffsetPoints=" + IntegerToString(EntryOffsetPoints));
+      }
       return;
    }
 
    if(!EnableTrading)
    {
       Print("SimpleSignalTrader: trading disabled, skipping order execution.");
+      WriteSignalEvent(signalId, "signal_state|signalId=" + signalId + "|status=SKIPPED|reason=TRADING_DISABLED");
       return;
    }
 
    if(IsSignalAlreadyProcessed(signalId))
    {
       Print("SimpleSignalTrader: already processed signalId=", signalId, " skipping duplicate.");
+      WriteSignalEvent(signalId, "signal_replay_skipped|reason=already_processed");
+      return;
+   }
+
+   if(IsSignalPending(signalId))
+   {
+      Print("SimpleSignalTrader: signalId=", signalId, " already pending; skipping duplicate queued copy.");
+      WriteSignalEvent(signalId, "signal_replay_skipped|reason=already_pending");
       return;
    }
 
@@ -853,6 +1632,7 @@ void ProcessSignalLine(const string line)
             Print("SimpleSignalTrader: no valid limit price inside signal band. Skipping order side=", side,
                   " entryMin=", DoubleToString(entryMin, Digits()), " entryMax=", DoubleToString(entryMax, Digits()),
                   " ask=", DoubleToString(ask, Digits()), " bid=", DoubleToString(bid, Digits()));
+            WriteSignalEvent(signalId, "signal_state|signalId=" + signalId + "|status=SKIPPED|reason=NO_VALID_LIMIT_PRICE|entry_min=" + DoubleToString(entryMin, Digits()) + "|entry_max=" + DoubleToString(entryMax, Digits()));
             return;
          }
       }
@@ -879,12 +1659,19 @@ void ProcessSignalLine(const string line)
    {
       ulong placedTicket = trade.ResultOrder();
       SaveTpLevelsForOrder((long)placedTicket, tpField);
+      SaveSignalTicketMapping(placedTicket, signalId);
       MarkSignalProcessed(signalId);
       Print("SimpleSignalTrader: order placed successfully, ticket=", placedTicket,
             " price=", DoubleToString(trade.ResultPrice(), Digits()));
+      WriteSignalEvent(signalId, "order_placed|signalId=" + signalId + "|ticket=" + IntegerToString((int)placedTicket) + "|price=" + DoubleToString(trade.ResultPrice(), Digits()) + "|side=" + side + "|type=" + (isLimit ? "LIMIT" : "MARKET"));
+      WriteSignalEvent(signalId, "signal_state|signalId=" + signalId + "|status=" + (isLimit ? "WAITING_LIMIT" : "EXECUTED") + "|ticket=" + IntegerToString((int)placedTicket) + "|side=" + side + "|chosenEntry=" + DoubleToString(trade.ResultPrice(), Digits()));
    }
    else
+   {
       Print("SimpleSignalTrader: order failed -> ", trade.ResultRetcode(), " comment=", trade.ResultComment());
+      WriteSignalEvent(signalId, "order_failed|signalId=" + signalId + "|retcode=" + IntegerToString((int)trade.ResultRetcode()) + "|comment=" + trade.ResultComment());
+      WriteSignalEvent(signalId, "signal_state|signalId=" + signalId + "|status=FAILED|side=" + side);
+   }
 }
 
 //+------------------------------------------------------------------+

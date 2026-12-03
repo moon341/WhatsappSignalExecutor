@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Gold Signal Operations</title>
+    <style>
+        :root { --bg:#080d18; --panel:#101827; --panel2:#151f30; --line:#263248; --text:#edf3ff; --muted:#94a3b8; --gold:#f6c453; --green:#42d392; --red:#ff6b7a; --blue:#62a8ff; --purple:#b39cff; }
+        * { box-sizing:border-box; }
+        body { margin:0; font-family:Inter,"Segoe UI",Arial,sans-serif; background:radial-gradient(circle at 100% 0,#17243a 0,#080d18 38%); color:var(--text); }
+        .shell { max-width:1500px; margin:auto; padding:26px 28px 40px; }
+        .topbar { display:flex; align-items:center; justify-content:space-between; margin-bottom:22px; }
+        .brand { display:flex; align-items:center; gap:12px; }
+        .brandmark { width:42px;height:42px;border-radius:12px;display:grid;place-items:center;background:linear-gradient(135deg,#f6c453,#bd8b25);color:#15100a;font-weight:900;font-size:20px;box-shadow:0 8px 28px #d9a63a33; }
+        h1 { margin:0;font-size:21px;letter-spacing:.2px; } h2 { margin:0;font-size:15px; }
+        .muted { color:var(--muted); } .small { font-size:12px; }.updated { display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px; }
+        .live { width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 12px var(--green); }
+        .kpis { display:grid;grid-template-columns:repeat(6,minmax(130px,1fr));gap:12px;margin-bottom:16px; }
+        .card,.panel { background:linear-gradient(145deg,#111a29,#0d1422);border:1px solid var(--line);border-radius:14px; }
+        .card { padding:15px 16px;min-height:96px; }.card.accent { border-top:2px solid var(--gold); }.card.win { border-top:2px solid var(--green); }.card.loss { border-top:2px solid var(--red); }
+        .card.clickable { cursor:pointer; transition:.16s ease; }.card.clickable:hover { transform:translateY(-2px); border-color:#7a3945; box-shadow:0 10px 28px #ff6b7a12; }
+        .label { color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.8px; }.value { margin-top:10px;font-size:26px;font-weight:760; }.subvalue { margin-top:5px;font-size:11px;color:var(--muted); }
+        .maingrid { display:grid;grid-template-columns:minmax(0,1.55fr) minmax(300px,.45fr);gap:16px;margin-bottom:16px; }
+        .panel { padding:16px; }.panelhead { display:flex;align-items:center;justify-content:space-between;margin-bottom:13px; }
+        .tablewrap { overflow:auto; }.tablewrap table { min-width:660px; }
+        table { width:100%;border-collapse:collapse;font-size:12px; } th { color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.5px;text-align:left;padding:9px 8px;border-bottom:1px solid var(--line); } td { padding:11px 8px;border-bottom:1px solid #1d2738; }
+        tr:last-child td { border-bottom:0; }.mono { font-variant-numeric:tabular-nums; }.profit { color:var(--green); }.loss { color:var(--red); }.sidebuy { color:var(--green); }.sidesell { color:var(--red); }
+        .badge { display:inline-flex;align-items:center;border-radius:999px;padding:5px 8px;font-size:10px;font-weight:700;background:#263249;color:#b9c7dc; }.badge.open,.badge.executed { background:#123829;color:#78ddb1; }.badge.pending,.badge.held { background:#3a321b;color:#f4cf78; }.badge.failed,.badge.expired { background:#40212a;color:#ff9aaa; }
+        .chart { width:100%;height:230px;margin-top:4px; }.chart svg { width:100%;height:100%; }.empty { color:var(--muted);text-align:center;padding:38px 10px; }
+        .bottomgrid { display:grid;grid-template-columns:minmax(0,1.25fr) minmax(360px,.75fr);gap:16px; }
+        .position { display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid #1d2738; }.position:last-child { border:0; }.ticket { color:var(--muted);font-size:10px; }.positionname { font-weight:700;margin:4px 0 3px; }.positionright { text-align:right; }
+        .event { display:grid;grid-template-columns:76px 58px 1fr;gap:8px;padding:9px 0;border-bottom:1px solid #1d2738;font-size:11px; }.event:last-child { border:0; }.eventtime { color:var(--muted); }.eventsource { color:var(--gold); }.eventmsg { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+        .modalbackdrop { display:none; position:fixed; inset:0; z-index:1000; background:#02050bc9; backdrop-filter:blur(8px); align-items:center; justify-content:center; padding:18px; }.modalbackdrop.show { display:flex; }
+        .modal { width:min(920px,96vw); max-height:88vh; overflow:hidden; background:#0d1422; border:1px solid #38485f; border-radius:16px; box-shadow:0 24px 80px #000a; }.modalhead { display:flex;align-items:center;justify-content:space-between;padding:16px 18px;border-bottom:1px solid var(--line); }.modalbody { overflow:auto;max-height:calc(88vh - 70px);padding:16px 18px; }.closebtn { border:1px solid var(--line);background:#172235;color:var(--text);border-radius:8px;width:34px;height:34px;cursor:pointer;font-size:20px; }
+        .failure { border:1px solid #49303a;border-radius:12px;margin-bottom:12px;overflow:hidden; }.failurehead { display:flex;justify-content:space-between;gap:12px;padding:12px 14px;background:#1a1822; }.failuregrid { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:12px 14px;border-bottom:1px solid #2b2632; }.failurefield span { display:block;color:var(--muted);font-size:10px;text-transform:uppercase; }.failurefield strong { display:block;margin-top:5px;font-size:12px; }.timeline { padding:10px 14px 12px; }.timelineitem { display:grid;grid-template-columns:150px 85px 1fr;gap:10px;padding:7px 0;border-bottom:1px solid #202938;font-size:11px; }.timelineitem:last-child{border:0}.timelineitem .eventname{color:var(--gold)}
+        .historychart { padding:12px 14px 10px; border-bottom:1px solid #2b2632; }.historychart svg { display:block;width:100%;height:auto;margin-top:8px; }.chartlegend { display:flex;flex-wrap:wrap;gap:14px;margin-top:8px;font-size:11px;color:var(--muted); }.chartlegend span { display:inline-flex;align-items:center;gap:6px; }.legendline { display:inline-block;width:16px;height:3px;border-radius:2px; }.chartnote { margin-top:3px;color:var(--muted);font-size:10px; }
+        @media(max-width:1100px) {.kpis{grid-template-columns:repeat(3,1fr)}.maingrid,.bottomgrid{grid-template-columns:1fr}.shell{padding:20px 16px}}@media(max-width:620px){.kpis{grid-template-columns:repeat(2,1fr)}.topbar{align-items:flex-start}.updated{display:none}.shell{padding:14px 10px}.value{font-size:22px}}@media(max-width:700px){.failuregrid{grid-template-columns:repeat(2,1fr)}.timelineitem{grid-template-columns:1fr}.modalbody{padding:12px}}
+    </style>
+</head>
+<body>
+    <main class="shell">
+        <header class="topbar">
+            <div class="brand"><div class="brandmark">G</div><div><h1>Gold Signal Operations</h1><div class="muted small">XAUUSD trading command center</div></div></div>
+            <div class="updated"><span class="live"></span><span id="updated">Connecting…</span></div>
+        </header>
+
+        <section class="kpis" id="kpis"></section>
+
+        <section class="maingrid">
+            <article class="panel"><div class="panelhead"><h2>Open positions</h2><span class="badge open" id="positionCount">0 open</span></div><div id="positions"></div></article>
+            <article class="panel"><div class="panelhead"><h2>Session P/L</h2><span class="muted small">Live account profit</span></div><div class="chart" id="pnlChart"><div class="empty">Waiting for trade data</div></div></article>
+        </section>
+
+        <section class="bottomgrid">
+            <article class="panel"><div class="panelhead"><h2>Signal lifecycle</h2><span class="muted small">Latest 25 signals</span></div><div class="tablewrap"><table><thead><tr><th>Signal</th><th>Symbol</th><th>Side</th><th>Entry zone</th><th>Status</th><th>Ticket</th><th>Updated</th></tr></thead><tbody id="signalsBody"></tbody></table></div></article>
+            <article class="panel"><div class="panelhead"><h2>Activity</h2><span class="muted small">Latest events</span></div><div id="eventsBody"></div></article>
+        </section>
+    </main>
+
+    <div class="modalbackdrop" id="failedModal" role="dialog" aria-modal="true" aria-labelledby="failedModalTitle">
+        <div class="modal">
+            <div class="modalhead"><div><h2 id="failedModalTitle">Failed orders</h2><div class="muted small">Broker rejection details and signal history</div></div><button class="closebtn" type="button" onclick="closeFailedModal()" aria-label="Close">×</button></div>
+            <div class="modalbody" id="failedModalBody"></div>
+        </div>
+    </div>
+
+    <div class="modalbackdrop" id="signalModal" role="dialog" aria-modal="true" aria-labelledby="signalModalTitle">
+        <div class="modal">
+            <div class="modalhead"><div><h2 id="signalModalTitle">Detected signals</h2><div class="muted small">Signal events and per-second trade history</div></div><button class="closebtn" type="button" onclick="closeSignalModal()" aria-label="Close">×</button></div>
+            <div class="modalbody" id="signalModalBody"></div>
+        </div>
+    </div>
+
+    <script>
+        const esc = value => String(value ?? '').replace(/[&<>'"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));
+        const num = value => Number(value || 0);
+        const fmt = (value, digits=2) => num(value).toLocaleString(undefined,{minimumFractionDigits:digits,maximumFractionDigits:digits});
+        let dashboardPayload = null;
+        async function loadDashboard(){
+            try {
+                const res=await fetch('/api/dashboard',{cache:'no-store'}); if(!res.ok) throw new Error('Dashboard API unavailable');
+                dashboardPayload=await res.json(); render(dashboardPayload);
+            } catch(error) { document.getElementById('updated').textContent='Dashboard unavailable'; console.error(error); }
+        }
+        function openFailedModal(){
+            const orders=(dashboardPayload&&dashboardPayload.failed_orders)||[];
+            const body=document.getElementById('failedModalBody');
+            body.innerHTML=orders.length?orders.map(order=>{
+                const timeline=(order.history||[]).map(item=>`<div class="timelineitem"><span class="muted">${esc(item.timestamp||'-')}</span><span class="eventname">${esc(item.event||'-')}</span><span>${esc(item.message||'-')}</span></div>`).join('');
+                return `<section class="failure"><div class="failurehead"><div><strong>${esc(order.symbol||'Unknown')} · ${esc(order.side||'Unknown')}</strong><div class="ticket">${esc(order.timestamp||'-')}</div></div><span class="badge failed">Rejected</span></div><div class="failuregrid"><div class="failurefield"><span>Signal</span><strong class="mono">${esc(order.signal_id||'-')}</strong></div><div class="failurefield"><span>Retcode</span><strong class="mono">${esc(order.retcode||'-')}</strong></div><div class="failurefield"><span>Ticket</span><strong class="mono">${esc(order.ticket||'-')}</strong></div><div class="failurefield"><span>Broker comment</span><strong>${esc(order.comment||'-')}</strong></div></div><div class="timeline"><div class="muted small" style="margin-bottom:6px">Signal and order history</div>${timeline||'<div class="empty">No matching lifecycle events</div>'}</div></section>`;
+            }).join(''):'<div class="empty">No failed orders recorded</div>';
+            document.getElementById('failedModal').classList.add('show');
+        }
+        function closeFailedModal(){document.getElementById('failedModal').classList.remove('show');}
+        function renderSignalChart(points){
+            const data=(points||[]).filter(point=>point&&point.timestamp);
+            if(!data.length)return '<div class="historychart"><div class="muted small">No per-second trade snapshots available for this signal.</div></div>';
+            const width=860,height=270,left=72,right=72,top=20,bottom=42;
+            const plotWidth=width-left-right,plotHeight=height-top-bottom;
+            const parseTime=point=>Date.parse(String(point.timestamp).replace(/\./g,'-').replace(' ','T'));
+            const times=data.map(parseTime), validTimes=times.every(Number.isFinite);
+            const firstTime=validTimes?times[0]:0,lastTime=validTimes?times[times.length-1]:data.length-1;
+            const numeric=value=>value===null||value===undefined||value===''?NaN:Number(value);
+            const xAt=index=>{
+                const span=lastTime-firstTime;
+                const progress=span>0?(validTimes?(times[index]-firstTime)/span:index/(data.length-1||1)):index/(data.length-1||1);
+                return left+progress*plotWidth;
+            };
+            const finiteValues=key=>data.map(point=>numeric(point[key])).filter(Number.isFinite);
+            const domain=(values,includeZero)=>{
+                if(includeZero)values=values.concat([0]);
+                let min=Infinity,max=-Infinity;
+                values.forEach(value=>{if(value<min)min=value;if(value>max)max=value;});
+                if(min===Infinity){min=0;max=1;}
+                if(min===max){const pad=Math.max(Math.abs(min)*0.0001,0.01);min-=pad;max+=pad;}
+                else {const pad=(max-min)*0.06;min-=pad;max+=pad;}
+                return [min,max];
+            };
+            const priceDomain=domain(finiteValues('sl').concat(finiteValues('tp')),false);
+            const profitDomain=domain(finiteValues('profit'),true);
+            const yAt=(value,range)=>top+(range[1]-value)/(range[1]-range[0])*plotHeight;
+            const pathFor=(key,range)=>{
+                let path='',started=false;
+                data.forEach((point,index)=>{
+                    const value=numeric(point[key]);
+                    if(!Number.isFinite(value)){started=false;return;}
+                    path+=(started?'L':'M')+xAt(index).toFixed(2)+' '+yAt(value,range).toFixed(2);
+                    started=true;
+                });
+                return path;
+            };
+            const grid=Array.from({length:5},(_,index)=>{
+                const ratio=index/4,y=top+ratio*plotHeight;
+                const price=priceDomain[1]-ratio*(priceDomain[1]-priceDomain[0]);
+                const profit=profitDomain[1]-ratio*(profitDomain[1]-profitDomain[0]);
+                return `<line x1="${left}" y1="${y}" x2="${width-right}" y2="${y}" stroke="#263248"/><text x="${left-8}" y="${y+4}" text-anchor="end" fill="#94a3b8" font-size="10">${fmt(price,2)}</text><text x="${width-right+8}" y="${y+4}" fill="#94a3b8" font-size="10">${fmt(profit,2)}</text>`;
+            }).join('');
+            const firstLabel=String(data[0].timestamp).slice(-8),lastLabel=String(data[data.length-1].timestamp).slice(-8);
+            return `<div class="historychart"><div class="muted small">Trade movement · one sample per second</div><div class="chartnote">Stop loss and take profit use the left price scale; profit uses the right account-currency scale.</div><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Stop loss, take profit, and profit over time">${grid}<line x1="${left}" y1="${top+plotHeight}" x2="${width-right}" y2="${top+plotHeight}" stroke="#52617a"/><text x="${left}" y="${height-12}" fill="#94a3b8" font-size="10">${esc(firstLabel)}</text><text x="${width-right}" y="${height-12}" text-anchor="end" fill="#94a3b8" font-size="10">${esc(lastLabel)}</text><path d="${pathFor('sl',priceDomain)}" fill="none" stroke="#ff6b7a" stroke-width="2" vector-effect="non-scaling-stroke"/><path d="${pathFor('tp',priceDomain)}" fill="none" stroke="#62a8ff" stroke-width="2" vector-effect="non-scaling-stroke"/><path d="${pathFor('profit',profitDomain)}" fill="none" stroke="#42d392" stroke-width="2.4" vector-effect="non-scaling-stroke"/></svg><div class="chartlegend"><span><i class="legendline" style="background:#ff6b7a"></i>Stop loss</span><span><i class="legendline" style="background:#62a8ff"></i>Take profit</span><span><i class="legendline" style="background:#42d392"></i>Trade profit</span></div></div>`;
+        }
+        function openSignalModal(){
+            const signals=(dashboardPayload&&dashboardPayload.signal_details)||[];
+            const body=document.getElementById('signalModalBody');
+            body.innerHTML=signals.length?signals.map(signal=>{
+                const z=signal.entry_zone||{};
+                const chart=renderSignalChart(signal.chart);
+                const events=(signal.history||[]).filter(item=>!['trade_snapshot','stop_decision','stop_modify_result'].includes(item.event));
+                const timeline=events.map(item=>`<div class="timelineitem"><span class="muted">${esc(item.timestamp||'-')}</span><span class="eventname">${esc(item.event||'-')}</span><span>${esc(item.message||'-')}</span></div>`).join('');
+                const eventFallback=(signal.chart||[]).length?'<div class="timeline muted small">Stop, TP, and profit updates are shown in the chart above.</div>':'<div class="empty">No matching lifecycle events found</div>';
+                const eventSection=timeline?`<div class="timeline"><div class="muted small" style="margin-bottom:6px">Signal and order events · ${events.length} details</div>${timeline}</div>`:eventFallback;
+                return `<section class="failure"><div class="failurehead"><div><strong>${esc(signal.symbol||'Unknown')} · ${esc(signal.side||'Unknown')}</strong><div class="ticket">Detected ${esc(signal.created_at||'-')}</div></div><span class="badge ${esc(String(signal.status_code||'').toLowerCase())}">${esc(signal.status||'Unknown')}</span></div><div class="failuregrid"><div class="failurefield"><span>Signal ID</span><strong class="mono">${esc(signal.signal_id||'-')}</strong></div><div class="failurefield"><span>Entry zone</span><strong class="mono">${esc(z.minimum||'-')} – ${esc(z.maximum||'-')}</strong></div><div class="failurefield"><span>Chosen entry</span><strong class="mono">${esc(signal.chosen_entry||'-')}</strong></div><div class="failurefield"><span>MT5 ticket</span><strong class="mono">${esc(signal.mt5_ticket||'-')}</strong></div></div>${chart}${eventSection}</section>`;
+            }).join(''):'<div class="empty">No signals detected yet</div>';
+            document.getElementById('signalModal').classList.add('show');
+        }
+        function closeSignalModal(){document.getElementById('signalModal').classList.remove('show');}
+        function render(data){
+            const s=data.summary||{}, all=s.all||{}, trades=data.trades||[], history=data.trade_history||{}, signals=data.signals||[], events=data.events||[];
+            const open=trades.filter(t=>String(t.status).toUpperCase()==='OPEN'); const pnl=trades.reduce((sum,t)=>sum+num(t.realized_profit||t.current_profit||0),0);
+            const kpis=[['MONITOR EVENTS',all.total||0,'last 200'],['SIGNALS DETECTED',all.signal_detected||0,'from live feeds'],['ORDERS PLACED',all.order_placed||0,'executions'],['OPEN POSITIONS',open.length,'currently active'],['FAILED ORDERS',all.order_failed||0,'needs review'],['ACCOUNT P/L',fmt(pnl),'realized + floating']];
+            document.getElementById('kpis').innerHTML=kpis.map((k,i)=>{const cardClass=i===3?'accent':(i===5?(pnl>=0?'win':'loss'):((i===1||i===4)?'clickable':''));const valueClass=i===5?(pnl>=0?'profit':'loss'):'';const action=i===1?'onclick="openSignalModal()" role="button" tabindex="0" onkeydown="if(event.key===\'Enter\'||event.key===\' \')openSignalModal()"':(i===4?'onclick="openFailedModal()" role="button" tabindex="0" onkeydown="if(event.key===\'Enter\'||event.key===\' \')openFailedModal()"':'');return `<div class="card ${cardClass}" ${action}><div class="label">${esc(k[0])}</div><div class="value ${valueClass}">${esc(k[1])}</div><div class="subvalue">${esc(k[2])}</div></div>`}).join('');
+            document.getElementById('updated').textContent='Updated '+(data.generated_at||'just now');
+            document.getElementById('positionCount').textContent=`${open.length} open`;
+            document.getElementById('positions').innerHTML=open.length?open.map(t=>{const side=String(t.side).toUpperCase(), cls=side==='SELL'?'sidesell':'sidebuy', profit=num(t.current_profit||t.realized_profit||0); return `<div class="position"><div><div class="ticket">${esc(t.ticket)}</div><div class="positionname ${cls}">${esc(side)} ${esc(t.symbol||'XAUUSD')}</div><div class="muted small">${fmt(t.open_price,3)} → ${fmt(t.current_price,3)}</div></div><div class="positionright"><div class="${profit>=0?'profit':'loss'}" style="font-weight:760">${profit>=0?'+':''}${fmt(profit)}</div><div class="muted small">SL ${fmt(t.sl,2)} · TP ${fmt(t.tp,2)}</div></div></div>`}).join(''):'<div class="empty">No open positions</div>';
+            renderPnl(trades,history);
+            document.getElementById('signalsBody').innerHTML=signals.slice().reverse().slice(0,25).map(s=>{const z=s.entry_zone||{};const range=(num(z.minimum)||num(z.maximum))?`${fmt(z.minimum)} – ${fmt(z.maximum)}`:'Not specified';const code=String(s.status_code||'').toLowerCase();return `<tr><td class="mono">${esc(s.signal_id||'-')}</td><td>${esc(s.symbol||'-')}</td><td class="${String(s.side).toUpperCase()==='SELL'?'sidesell':'sidebuy'}">${esc(s.side||'-')}</td><td class="mono">${esc(range)}</td><td><span class="badge ${esc(code)}">${esc(s.status||'-')}</span></td><td class="mono">${esc(s.mt5_ticket||'-')}</td><td class="muted">${esc(String(s.updated_at||'-').replace(/:\d{2}$/,''))}</td></tr>`}).join('')||'<tr><td colspan="7" class="empty">No signals in the database yet</td></tr>';
+            document.getElementById('eventsBody').innerHTML=events.slice().reverse().slice(0,18).map(e=>{const ts=String(e.timestamp||'').split(' ')[1]||String(e.timestamp||'—').slice(0,16);return `<div class="event"><span class="eventtime">${esc(ts)}</span><span class="eventsource">${esc(e.source||'-')}</span><span class="eventmsg" title="${esc(e.message||'')}">${esc(e.message||'-')}</span></div>`}).join('')||'<div class="empty">No recent activity</div>';
+        }
+        function renderPnl(trades,history){
+            const target=document.getElementById('pnlChart'); if(!trades.length){target.innerHTML='<div class="empty">Waiting for trade data</div>';return;}
+            const series=[]; trades.forEach(t=>{const pts=history[String(t.ticket)]||[];pts.forEach(p=>series.push({x:String(p.timestamp||''),y:num(p.profit||0)}));});
+            if(!series.length){const latest=trades.map(t=>num(t.realized_profit||t.current_profit||0));target.innerHTML=svgLine(latest);return;} target.innerHTML=svgLine(series.map(p=>p.y));
+        }
+        function svgLine(values){if(!values.length)return'<div class="empty">Waiting for trade data</div>';const w=520,h=230,pad=20,lo=Math.min(0,...values),hi=Math.max(0,...values),range=hi-lo||1;const x=i=>pad+i*(w-pad*2)/Math.max(1,values.length-1), y=v=>h-pad-(v-lo)/range*(h-pad*2);const pts=values.map((v,i)=>`${x(i)},${y(v)}`).join(' ');const zero=y(0);return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#42d392" stop-opacity=".28"/><stop offset="1" stop-color="#42d392" stop-opacity="0"/></linearGradient></defs><line x1="${pad}" y1="${zero}" x2="${w-pad}" y2="${zero}" stroke="#42506a" stroke-dasharray="4 5"/><polygon points="${pad},${h-pad} ${pts} ${w-pad},${h-pad}" fill="url(#fill)"/><polyline points="${pts}" fill="none" stroke="#42d392" stroke-width="2.5" vector-effect="non-scaling-stroke"/></svg>`}
+        loadDashboard(); setInterval(loadDashboard,10000);
+        document.getElementById('failedModal').addEventListener('click', event=>{if(event.target.id==='failedModal')closeFailedModal();});
+        document.getElementById('signalModal').addEventListener('click', event=>{if(event.target.id==='signalModal')closeSignalModal();});
+        document.addEventListener('keydown', event=>{if(event.key==='Escape'){closeFailedModal();closeSignalModal();}});
+    </script>
+</body>
+</html>

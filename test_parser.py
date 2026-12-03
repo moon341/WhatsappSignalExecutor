@@ -20,6 +20,89 @@ def test_browser_memory_parse_helper():
     assert monitor.WhatsAppMonitor._parse_memory_mb("1.5 GB") == 1536.0
 
 
+def test_browser_memory_refresh_triggers_once_until_memory_drops():
+    """A sustained high-memory reading should not cause repeated page refreshes."""
+    mon = monitor.WhatsAppMonitor.__new__(monitor.WhatsAppMonitor)
+    mon.driver = object()
+    mon.browser_type = "firefox"
+    mon.browser_refresh_memory_mb = 2500
+    mon.browser_refresh_interval_seconds = 0
+    mon._last_browser_refresh = 0
+    mon._memory_refresh_triggered = False
+    memory_readings = iter([2600, 2700, 2400, 2600])
+    mon._get_firefox_memory_mb = lambda: next(memory_readings)
+
+    assert mon._should_refresh_browser() is True
+    assert mon._should_refresh_browser() is False
+    assert mon._should_refresh_browser() is False
+    assert mon._should_refresh_browser() is True
+
+
+def test_refresh_browser_keeps_existing_driver_and_message_state():
+    """Refreshing should keep the browser process and message deduplication state."""
+    class FakeDriver:
+        refresh_count = 0
+
+        def refresh(self):
+            self.refresh_count += 1
+
+    mon = monitor.WhatsAppMonitor.__new__(monitor.WhatsAppMonitor)
+    mon.driver = FakeDriver()
+    mon.browser_type = "firefox"
+    mon._logged_in = True
+    mon._last_browser_refresh = 0
+    mon._seen_message_hashes = {"already-seen"}
+    mon._startup_baseline_hashes = {"group:Test": {"startup-message"}}
+    mon._wait_for_login = lambda timeout: setattr(mon, "_logged_in", True)
+
+    assert mon._refresh_browser() is True
+    assert mon.driver.refresh_count == 1
+    assert mon._logged_in is True
+    assert mon._seen_message_hashes == {"already-seen"}
+    assert mon._startup_baseline_hashes == {"group:Test": {"startup-message"}}
+
+
+def test_live_group_commands_persist_and_update_active_groups():
+    """Console group commands should update runtime state and preserve the rest of config."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        config_path = os.path.join(tmpdir, "config.json")
+        original_config = {
+            "whatsapp": {
+                "group_name": "Main Group",
+                "group_names": ["Main Group", "Rare Group"],
+            },
+            "parser": {"default_symbol": "XAUUSD"},
+        }
+        with open(config_path, "w", encoding="utf-8") as config_file:
+            json.dump(original_config, config_file)
+
+        mon = monitor.WhatsAppMonitor.__new__(monitor.WhatsAppMonitor)
+        mon._group_lock = monitor.threading.RLock()
+        mon.group_names = ["Main Group", "Rare Group"]
+        mon.group_name = "Main Group"
+        mon.config_path = config_path
+        mon._startup_baseline_hashes = {
+            "group:Main Group": {"main-history"},
+            "group:Rare Group": {"rare-history"},
+        }
+
+        mon._handle_group_command("remove rare group")
+        assert mon.group_names == ["Main Group"]
+        assert "group:Rare Group" not in mon._startup_baseline_hashes
+
+        mon._handle_group_command("add News Room")
+        mon._handle_group_command("add news room")
+        assert mon.group_names == ["Main Group", "News Room"]
+
+        with open(config_path, "r", encoding="utf-8") as config_file:
+            saved_config = json.load(config_file)
+        assert saved_config["whatsapp"]["group_names"] == ["Main Group", "News Room"]
+        assert saved_config["whatsapp"]["group_name"] == "Main Group"
+        assert saved_config["parser"] == original_config["parser"]
+
+
 def test_real_sample_1():
     """Test real signal sample 1: BUY LIMIT with pips TP/SL."""
     parser = SignalParser(min_confidence=0.3)

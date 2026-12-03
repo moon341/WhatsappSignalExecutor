@@ -41,9 +41,10 @@ pip install -r "%PROJECT_DIR%\requirements.txt"
 echo Done.
 echo.
 
-REM Create chrome profile directory
-echo [4/5] Creating Chrome profile directory...
+REM Create browser profile directories
+echo [4/5] Creating browser profile directories...
 if not exist "%PROJECT_DIR%\chrome-profile" mkdir "%PROJECT_DIR%\chrome-profile"
+if not exist "%PROJECT_DIR%\firefox-profile" mkdir "%PROJECT_DIR%\firefox-profile"
 echo Done.
 echo.
 
