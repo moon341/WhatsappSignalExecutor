@@ -30,6 +30,7 @@ input bool   UseMarketFallback = false;        // if no valid limit exists, use 
 input ENUM_TRADE_MODE TradeMode = TRADE_MODE_TRAILING; // active stop/TP management mode
 input ENUM_STOP_LOSS_STRATEGY StopLossStrategy = STOP_LOSS_STRATEGY_TRAILING; // stop-loss strategy
 input double LotSize         = 0.01;
+input bool   EnableTp1PartialClose = true; // open twice LotSize; close LotSize at TP1 and manage the remainder
 input int    MagicNumber     = 12345;
 input int    PollSeconds     = 1;              // check every second
 input int    PendingOrderExpiryMinutes = 120; // 0 disables expiry; pending orders older than this are removed
@@ -322,6 +323,11 @@ void AdvanceTpIfCloseToMarket(const ulong ticket, const ENUM_POSITION_TYPE posTy
    if(activeIndex < 0)
       activeIndex = 0;
 
+   // In partial-close mode TP1 is an execution milestone, not just a TP-shift
+   // threshold. Wait for price to reach it before advancing to TP2.
+   if(EnableTp1PartialClose && activeIndex == 0)
+      return;
+
    if(activeIndex >= tpCount)
       return;
 
@@ -358,6 +364,52 @@ void AdvanceTpIfCloseToMarket(const ulong ticket, const ENUM_POSITION_TYPE posTy
                                 "|comment=" + trade.ResultComment());
 }
 
+// At TP1 close one LotSize unit, then set the remaining position's TP to TP2.
+// TP shifting and all stop management continue to operate on the remaining volume.
+void CloseFirstLotAtTp1(const ulong ticket, const ENUM_POSITION_TYPE posType, const double bid, const double ask)
+{
+   if(!EnableTp1PartialClose || ticket == 0 || !PositionSelectByTicket(ticket))
+      return;
+   int idx = FindTpRecordIndex((long)ticket);
+   if(idx < 0 || g_tpIndexes[idx] != 0)
+      return;
+   string levels[];
+   int count = StringSplit(g_tpLevelLists[idx], '/', levels);
+   if(count < 1)
+      return;
+   double tp1 = StringToDouble(levels[0]);
+   double price = (posType == POSITION_TYPE_BUY) ? bid : ask;
+   bool reached = (posType == POSITION_TYPE_BUY) ? price >= tp1 : price <= tp1;
+   if(!reached)
+      return;
+
+   double volume = PositionGetDouble(POSITION_VOLUME);
+   double closeVolume = LotSize > 0 ? LotSize : 0.01;
+   double step = SymbolInfoDouble(PositionGetString(POSITION_SYMBOL), SYMBOL_VOLUME_STEP);
+   double minVolume = SymbolInfoDouble(PositionGetString(POSITION_SYMBOL), SYMBOL_VOLUME_MIN);
+   if(step <= 0) step = 0.01;
+   closeVolume = MathFloor(closeVolume / step + 1e-8) * step;
+   if(closeVolume < minVolume || volume - closeVolume < minVolume)
+   {
+      WriteSignalEventForTicket(ticket, "tp1_partial_close_skipped|reason=volume_constraints|position_volume=" + DoubleToString(volume, 2) + "|close_volume=" + DoubleToString(closeVolume, 2));
+      return;
+   }
+   if(!trade.PositionClosePartial(ticket, closeVolume))
+   {
+      WriteSignalEventForTicket(ticket, "tp1_partial_close_failed|ticket=" + IntegerToString((int)ticket) + "|retcode=" + IntegerToString((int)trade.ResultRetcode()) + "|comment=" + trade.ResultComment());
+      return;
+   }
+   g_tpIndexes[idx] = 1;
+   double nextTp = (count > 1) ? StringToDouble(levels[1]) : 0.0;
+   if(PositionSelectByTicket(ticket))
+   {
+      double stop = PositionGetDouble(POSITION_SL);
+      if(!trade.PositionModify(ticket, stop, nextTp))
+         WriteSignalEventForTicket(ticket, "tp1_remainder_tp_modify_failed|ticket=" + IntegerToString((int)ticket) + "|retcode=" + IntegerToString((int)trade.ResultRetcode()));
+   }
+   WriteSignalEventForTicket(ticket, "tp1_partial_closed|ticket=" + IntegerToString((int)ticket) + "|closed_volume=" + DoubleToString(closeVolume, 2) + "|remaining_volume=" + DoubleToString(volume-closeVolume, 2) + "|next_tp=" + DoubleToString(nextTp, Digits()));
+}
+
 void UpdateTpProgressForAllPositions()
 {
    string tradeSymbol = GetTradeSymbol();
@@ -376,6 +428,7 @@ void UpdateTpProgressForAllPositions()
       double currentStop = PositionGetDouble(POSITION_SL);
       double bid = SymbolInfoDouble(tradeSymbol, SYMBOL_BID);
       double ask = SymbolInfoDouble(tradeSymbol, SYMBOL_ASK);
+      CloseFirstLotAtTp1(ticket, posType, bid, ask);
       AdvanceTpIfCloseToMarket(ticket, posType, currentStop, bid, ask);
    }
 }
@@ -1450,7 +1503,8 @@ void ProcessSignalLine(const string line)
       return;
    }
 
-   double volume = LotSize > 0 ? LotSize : 0.01;
+   double unitVolume = LotSize > 0 ? LotSize : 0.01;
+   double volume = EnableTp1PartialClose ? unitVolume * 2.0 : unitVolume;
    double entryMin = StringToDouble(parts[5]);
    double entryMax = StringToDouble(parts[6]);
    double sl = StringToDouble(parts[7]);
@@ -1482,6 +1536,9 @@ void ProcessSignalLine(const string line)
    }
    if(tp <= 0)
       tp = entryMax;
+   // Keep TP1 off the broker order so it cannot close the full position before
+   // the EA performs its configured partial close.
+   double submittedTp = (EnableTp1PartialClose ? 0.0 : tp);
 
    double ask = SymbolInfoDouble(tradeSymbol, SYMBOL_ASK);
    double bid = SymbolInfoDouble(tradeSymbol, SYMBOL_BID);
@@ -1641,18 +1698,18 @@ void ProcessSignalLine(const string line)
          Print("placing LIMIT order from signal, price=", DoubleToString(price, Digits()));
          datetime expiry = TimeCurrent() + (PendingOrderExpiryMinutes > 0 ? PendingOrderExpiryMinutes * 60 : 24 * 60 * 60);
          if(isBuy)
-            result = trade.BuyLimit(volume, price, tradeSymbol, sl, tp, ORDER_TIME_GTC, expiry, "SimpleSignalTrader");
+            result = trade.BuyLimit(volume, price, tradeSymbol, sl, submittedTp, ORDER_TIME_GTC, expiry, "SimpleSignalTrader");
          else
-            result = trade.SellLimit(volume, price, tradeSymbol, sl, tp, ORDER_TIME_GTC, expiry, "SimpleSignalTrader");
+            result = trade.SellLimit(volume, price, tradeSymbol, sl, submittedTp, ORDER_TIME_GTC, expiry, "SimpleSignalTrader");
       }
    }
 
    if(isMarket && !result)
    {
       if(isBuy)
-         result = trade.Buy(volume, tradeSymbol, 0, sl, tp, "SimpleSignalTrader");
+            result = trade.Buy(volume, tradeSymbol, 0, sl, submittedTp, "SimpleSignalTrader");
       else
-         result = trade.Sell(volume, tradeSymbol, 0, sl, tp, "SimpleSignalTrader");
+            result = trade.Sell(volume, tradeSymbol, 0, sl, submittedTp, "SimpleSignalTrader");
    }
 
    if(result)
