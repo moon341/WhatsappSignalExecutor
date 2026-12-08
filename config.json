@@ -1,11 +1,17 @@
 {
   "whatsapp": {
     "group_name": "Profit Pulse",
-    "group_names": ["Profit Pulse","hgxd"],
+    "group_names": [
+      "Profit Pulse",
+      "hgxd"
+    ],
     "chrome_profile_path": "C:\\WhatsAppSignalBot\\chrome-profile",
+    "firefox_profile_path": "C:\\WhatsAppSignalBot\\firefox-profile",
     "poll_interval_seconds": 2,
     "headless": false,
-    "max_messages_per_scan": 20
+    "max_messages_per_scan": 20,
+    "browser": "firefox",
+    "browser_refresh_interval_seconds": 21600
   },
   "signal_file": {
     "output_path": "C:\\Users\\noman\\OneDrive\\文档\\MT5-Test\\MQL5\\Files\\signals.txt",
@@ -16,7 +22,13 @@
     "clear_on_startup": true
   },
   "parser": {
-    "symbol_aliases": ["XAUUSD", "GOLD", "XAU/USD", "XAU", "GOLD SPOT"],
+    "symbol_aliases": [
+      "XAUUSD",
+      "GOLD",
+      "XAU/USD",
+      "XAU",
+      "GOLD SPOT"
+    ],
     "default_symbol": "XAUUSDm",
     "ignore_case": true,
     "min_confidence": 0.4,
@@ -27,11 +39,11 @@
   },
   "trailing_stop": {
     "enabled": true,
-    "price": 5.00
+    "price": 5.0
   },
   "logging": {
     "level": "INFO",
-    "log_file": "C:\\WhatsAppSignalBot\\signal_bridge.log",
+    "log_file": "C:\\WhatsAppSignalBot\\logs\\signal_bridge.log",
     "max_log_size_mb": 10,
     "backup_count": 3
   },
@@ -40,5 +52,8 @@
     "api_key": "YOUR_GROQ_API_KEY_HERE",
     "model": "llama-3.3-70b-versatile",
     "base_url": "https://api.groq.com/openai/v1"
+  },
+  "trade_history": {
+    "sqlite_path": "C:\\WhatsAppSignalBot\\logs\\trade_history.sqlite3"
   }
 }

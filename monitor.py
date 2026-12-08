@@ -1,9 +1,9 @@
 """
 WhatsApp Web Monitor - Monitors a WhatsApp group chat for new messages.
 
-Uses Selenium with a dedicated Chrome profile (not the user's main browser).
+Uses Selenium with a dedicated browser profile (Chrome or Firefox, not the user's main browser).
 On first run, the user scans a QR code to log into WhatsApp Web. The session
-persists in the Chrome profile for subsequent runs.
+persists in the dedicated profile for subsequent runs.
 
 Requirements:
     pip install selenium webdriver-manager
@@ -21,14 +21,18 @@ import os
 import sys
 import hashlib
 import subprocess
+import tempfile
+import threading
 from datetime import datetime
 
 from selenium import webdriver
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
-from selenium.webdriver.chrome.service import Service
-from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.chrome.service import Service as ChromeService
+from selenium.webdriver.chrome.options import Options as ChromeOptions
+from selenium.webdriver.firefox.service import Service as FirefoxService
+from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.common.exceptions import (
     TimeoutException,
     NoSuchElementException,
@@ -69,6 +73,7 @@ def setup_logging(config):
     from logging.handlers import RotatingFileHandler
     max_bytes = log_config.get("max_log_size_mb", 10) * 1024 * 1024
     backup_count = log_config.get("backup_count", 3)
+
     file_handler = RotatingFileHandler(
         log_file, maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8"
     )
@@ -77,13 +82,27 @@ def setup_logging(config):
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setFormatter(formatter)
 
+    trade_event_log = os.path.join(os.path.dirname(log_file) or ".", "monitor_trade_events.log")
+    trade_event_handler = RotatingFileHandler(
+        trade_event_log, maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8"
+    )
+    trade_event_handler.setFormatter(formatter)
+
     root_logger = logging.getLogger()
     root_logger.setLevel(level)
     root_logger.addHandler(file_handler)
     root_logger.addHandler(console_handler)
 
+    trade_event_logger = logging.getLogger("trade_events")
+    trade_event_logger.setLevel(level)
+    trade_event_logger.propagate = False
+    trade_event_logger.handlers.clear()
+    trade_event_logger.addHandler(trade_event_handler)
+    trade_event_logger.info("monitor_log_test|status=active|path=%s", trade_event_log)
+
 
 logger = logging.getLogger(__name__)
+trade_event_logger = logging.getLogger("trade_events")
 
 
 def _deep_merge(base, override):
@@ -202,16 +221,31 @@ class WhatsAppMonitor:
         if isinstance(group_names, str):
             group_names = [group_names]
 
+        self._group_lock = threading.RLock()
         self.group_names = [str(name).strip() for name in group_names if str(name).strip()]
         self.group_name = self.group_names[0] if self.group_names else ""
-        self.chrome_profile_path = wa_config["chrome_profile_path"]
+        self.config_path = None
+        self.browser_type = str(wa_config.get("browser", "firefox")).strip().lower()
+        if self.browser_type not in ("chrome", "firefox"):
+            logger.warning("Unknown browser '%s'; defaulting to Firefox.", self.browser_type)
+            self.browser_type = "firefox"
+        self.chrome_profile_path = wa_config.get("chrome_profile_path", os.path.join(os.getcwd(), "chrome-profile"))
+        self.firefox_profile_path = wa_config.get("firefox_profile_path", os.path.join(os.getcwd(), "firefox-profile"))
+        self.firefox_binary_path = wa_config.get("firefox_binary_path", "")
+        os.makedirs(self.firefox_profile_path, exist_ok=True)
+        os.makedirs(self.chrome_profile_path, exist_ok=True)
         self.poll_interval = wa_config.get("poll_interval_seconds", 2)
         self.headless = wa_config.get("headless", False)
         self.max_messages = wa_config.get("max_messages_per_scan", 20)
-        self.browser_restart_memory_mb = float(wa_config.get("browser_restart_memory_mb", 2500))
-        self.browser_restart_interval_seconds = int(wa_config.get("browser_restart_interval_seconds", 7200))
+        self.browser_refresh_memory_mb = float(
+            wa_config.get("browser_refresh_memory_mb", wa_config.get("browser_restart_memory_mb", 2500))
+        )
+        self.browser_refresh_interval_seconds = int(
+            wa_config.get("browser_refresh_interval_seconds", wa_config.get("browser_restart_interval_seconds", 7200))
+        )
         self.browser_memory_log_interval_seconds = int(wa_config.get("browser_memory_log_interval_seconds", 60))
-        self._last_browser_restart = time.time()
+        self._last_browser_refresh = time.time()
+        self._memory_refresh_triggered = False
         self._last_memory_log = 0.0
 
         sf_config = config["signal_file"]
@@ -279,12 +313,64 @@ class WhatsAppMonitor:
         self._logged_in = False
 
     # ------------------------------------------------------------------
-    # Chrome / Selenium setup
+    # Browser / Selenium setup
     # ------------------------------------------------------------------
 
-    def _create_driver(self) -> webdriver.Chrome:
-        """Create Chrome driver with a dedicated persistent profile."""
-        options = Options()
+    def _create_firefox_driver(self):
+        """Create Firefox with a dedicated persistent profile."""
+        options = FirefoxOptions()
+
+        if self.headless:
+            options.add_argument("-headless")
+
+        options.add_argument("-profile")
+        options.add_argument(self.firefox_profile_path)
+        options.set_preference("dom.webdriver.enabled", False)
+        options.set_preference("useAutomationExtension", False)
+        options.set_preference("general.useragent.locale", "en-US")
+
+        firefox_binary = getattr(self, "firefox_binary_path", "")
+        if firefox_binary:
+            options.binary_location = firefox_binary
+
+        geckodriver_path = None
+        try:
+            from webdriver_manager.firefox import GeckoDriverManager
+            geckodriver_path = GeckoDriverManager().install()
+            logger.info("Using geckodriver: %s", geckodriver_path)
+        except Exception as exc:
+            logger.warning("webdriver-manager Firefox setup failed: %s", exc)
+
+        errors = []
+        if geckodriver_path:
+            try:
+                service = FirefoxService(executable_path=geckodriver_path)
+                driver = webdriver.Firefox(service=service, options=options)
+                logger.info("Firefox started successfully (webdriver-manager geckodriver)")
+                return driver
+            except Exception as exc:
+                errors.append(f"webdriver-manager geckodriver: {exc}")
+                logger.warning("Firefox failed with webdriver-manager geckodriver: %s", exc)
+
+        try:
+            service = FirefoxService()
+            driver = webdriver.Firefox(service=service, options=options)
+            logger.info("Firefox started successfully (system geckodriver)")
+            return driver
+        except Exception as exc:
+            errors.append(f"system geckodriver: {exc}")
+            logger.error("=" * 60)
+            logger.error("Firefox launch failed!")
+            logger.error("1. Install/update Mozilla Firefox.")
+            logger.error("2. Install geckodriver or update Selenium/webdriver-manager.")
+            logger.error("3. Close Firefox and delete/recreate the profile: %s", self.firefox_profile_path)
+            for index, err in enumerate(errors):
+                logger.error("  Attempt %d: %s", index + 1, err[:200])
+            raise Exception("Could not start Firefox. See errors above.")
+
+    def _create_chrome_driver(self):
+        """Create Chrome with a dedicated persistent profile."""
+        options = ChromeOptions()
 
         options.add_argument(f"--user-data-dir={self.chrome_profile_path}")
         options.add_argument("--disable-blink-features=AutomationControlled")
@@ -295,7 +381,6 @@ class WhatsAppMonitor:
         options.add_argument("--disable-extensions")
         options.add_argument("--disable-gpu")
         options.add_argument("--lang=en-US")
-        # Stability flags to prevent Chrome from crashing
         options.add_argument("--no-sandbox")
         options.add_argument("--disable-dev-shm-usage")
         options.add_argument("--disable-features=RendererCodeIntegrity")
@@ -306,114 +391,59 @@ class WhatsAppMonitor:
         if self.headless:
             options.add_argument("--headless=new")
 
-        # Find the chromedriver
         chromedriver_path = None
         try:
             from webdriver_manager.chrome import ChromeDriverManager
             chromedriver_path = ChromeDriverManager().install()
-            logger.info(f"Using chromedriver: {chromedriver_path}")
-        except Exception as e:
-            logger.warning(f"webdriver-manager failed: {e}")
+            logger.info("Using chromedriver: %s", chromedriver_path)
+        except Exception as exc:
+            logger.warning("webdriver-manager failed: %s", exc)
 
-        # Try to create the driver with multiple approaches
-        driver = None
         errors = []
-
-        # Approach 1: Use cached chromedriver from webdriver-manager
         if chromedriver_path:
             try:
-                import subprocess
-                service = Service(chromedriver_path)
-                service.log_output = subprocess.DEVNULL  # Suppress chromedriver logs
+                service = ChromeService(chromedriver_path)
+                service.log_output = subprocess.DEVNULL
                 driver = webdriver.Chrome(service=service, options=options)
                 logger.info("Chrome started successfully (webdriver-manager driver)")
-            except Exception as e:
-                errors.append(f"Approach 1 (webdriver-manager): {e}")
-                logger.warning(f"Chrome failed with webdriver-manager driver: {e}")
+                return driver
+            except Exception as exc:
+                errors.append(f"webdriver-manager: {exc}")
+                logger.warning("Chrome failed with webdriver-manager driver: %s", exc)
 
-        # Approach 2: Use system chromedriver (let Selenium find it)
-        if driver is None:
-            try:
-                service = Service()
-                driver = webdriver.Chrome(service=service, options=options)
-                logger.info("Chrome started successfully (system driver)")
-            except Exception as e:
-                errors.append(f"Approach 2 (system driver): {e}")
-                logger.warning(f"System chromedriver failed: {e}")
-
-        # Approach 3: Try with a fresh profile (maybe the profile is locked/corrupted)
-        if driver is None:
-            try:
-                logger.warning("Trying with a fresh Chrome profile...")
-                import tempfile
-                fresh_profile = tempfile.mkdtemp(prefix="wa_chrome_")
-                options2 = Options()
-                options2.add_argument(f"--user-data-dir={fresh_profile}")
-                options2.add_argument("--disable-blink-features=AutomationControlled")
-                options2.add_argument("--no-first-run")
-                options2.add_argument("--no-default-browser-check")
-                options2.add_argument("--no-sandbox")
-                options2.add_argument("--disable-dev-shm-usage")
-                options2.add_argument("--start-maximized")
-                options2.add_argument("--disable-extensions")
-                options2.add_argument("--disable-gpu")
-                options2.add_argument("--lang=en-US")
-                options2.add_experimental_option("excludeSwitches", ["enable-automation"])
-                options2.add_experimental_option("useAutomationExtension", False)
-
-                if chromedriver_path:
-                    service = Service(chromedriver_path)
-                    driver = webdriver.Chrome(service=service, options=options2)
-                else:
-                    service = Service()
-                    driver = webdriver.Chrome(service=service, options=options2)
-                logger.info("Chrome started with fresh profile. You will need to scan QR code again.")
-            except Exception as e:
-                errors.append(f"Approach 3 (fresh profile): {e}")
-                logger.warning(f"Fresh profile also failed: {e}")
-
-        if driver is None:
+        try:
+            driver = webdriver.Chrome(service=ChromeService(), options=options)
+            logger.info("Chrome started successfully (system driver)")
+            return driver
+        except Exception as exc:
+            errors.append(f"system driver: {exc}")
             logger.error("=" * 60)
-            logger.error("All Chrome launch attempts failed!")
-            logger.error("=" * 60)
-            logger.error("")
-            logger.error("Possible causes and fixes:")
-            logger.error("")
-            logger.error("1. CHROME IS ALREADY RUNNING")
-            logger.error("   Close ALL Chrome windows, then run this script again.")
-            logger.error("   Or use Task Manager to end all 'chrome.exe' processes.")
-            logger.error("")
-            logger.error("2. PROFILE LOCKED")
-            logger.error(f"   Delete the profile folder: {self.chrome_profile_path}")
-            logger.error("   Then run again (you'll need to re-scan the QR code).")
-            logger.error("")
-            logger.error("3. CHROMEDRIVER VERSION MISMATCH")
-            logger.error("   Make sure Chrome is up to date.")
-            logger.error("   Run: pip install --upgrade selenium webdriver-manager")
-            logger.error("")
-            logger.error("4. ANTIVIRUS BLOCKING")
-            logger.error("   Add Chrome and chromedriver to your antivirus exclusions.")
-            logger.error("")
-            logger.error("Errors from each attempt:")
-            for i, err in enumerate(errors):
-                logger.error(f"  Attempt {i+1}: {err[:200]}")
-            logger.error("")
+            logger.error("Chrome launch failed!")
+            logger.error("1. Close all Chrome windows/processes.")
+            logger.error("2. Delete/recreate the profile: %s", self.chrome_profile_path)
+            logger.error("3. Make sure Chrome and chromedriver are up to date.")
+            for index, err in enumerate(errors):
+                logger.error("  Attempt %d: %s", index + 1, err[:200])
             raise Exception("Could not start Chrome. See errors above.")
 
-        # Anti-detection
-        try:
-            driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {
-                "source": """
-                    Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-                    window.navigator.chrome = {runtime: {}};
-                    Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
-                    Object.defineProperty(navigator, 'languages', {get: () => ['en-US', 'en']});
-                """
-            })
-        except Exception:
-            pass
+    def _create_driver(self):
+        """Create the configured Selenium browser driver."""
+        if self.browser_type == "chrome":
+            driver = self._create_chrome_driver()
+            try:
+                driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {
+                    "source": """
+                        Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+                        window.navigator.chrome = {runtime: {}};
+                        Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
+                        Object.defineProperty(navigator, 'languages', {get: () => ['en-US', 'en']});
+                    """
+                })
+            except Exception:
+                pass
+            return driver
 
-        return driver
+        return self._create_firefox_driver()
 
     def _take_screenshot(self, filename="whatsapp_debug.png"):
         """Take a screenshot and save it for debugging."""
@@ -538,6 +568,27 @@ class WhatsAppMonitor:
             logger.debug("Chrome memory probe exception: %s", exc)
             return 0.0
 
+    def _get_firefox_memory_mb(self):
+        """Return the combined RSS/working set of Firefox-related processes in MB."""
+        if os.name != "nt":
+            return 0.0
+
+        try:
+            command = [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "(Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'firefox' } | Measure-Object -Property WorkingSetSize -Sum | Select-Object -ExpandProperty Sum)"
+            ]
+            result = subprocess.run(command, capture_output=True, text=True, timeout=20, check=False)
+            if result.returncode != 0:
+                logger.debug("Firefox memory probe failed: %s", result.stderr.strip())
+                return 0.0
+            return self._parse_memory_mb(result.stdout.strip())
+        except Exception as exc:
+            logger.debug("Firefox memory probe exception: %s", exc)
+            return 0.0
+
     def _log_browser_memory(self):
         """Emit periodic memory logs while the monitor is running."""
         now = time.time()
@@ -547,45 +598,77 @@ class WhatsAppMonitor:
             return
 
         self._last_memory_log = now
-        memory_mb = self._get_chrome_memory_mb()
+        if self.browser_type == "chrome":
+            memory_mb = self._get_chrome_memory_mb()
+        else:
+            memory_mb = self._get_firefox_memory_mb()
+
         # Suppress noisy browser memory logging to keep monitor output clean.
 
-    def _should_restart_browser(self):
-        """Restart the browser before it gets close to the memory ceiling or after a long runtime."""
+    def _should_refresh_browser(self):
+        """Refresh WhatsApp Web when browser memory or runtime reaches its configured limit."""
         if self.driver is None:
             return False
 
-        if self.browser_restart_memory_mb > 0:
-            memory_mb = self._get_chrome_memory_mb()
-            if memory_mb > 0 and memory_mb >= self.browser_restart_memory_mb:
+        if self.browser_refresh_memory_mb > 0:
+            memory_mb = (
+                self._get_chrome_memory_mb()
+                if self.browser_type == "chrome"
+                else self._get_firefox_memory_mb()
+            )
+            if (
+                memory_mb > 0
+                and memory_mb >= self.browser_refresh_memory_mb
+                and not self._memory_refresh_triggered
+            ):
+                self._memory_refresh_triggered = True
                 logger.warning(
-                    "Chrome memory usage reached %.1f MB (limit %.1f MB); restarting browser to avoid lockups.",
+                    "Browser memory usage reached %.1f MB (limit %.1f MB); refreshing WhatsApp Web.",
                     memory_mb,
-                    self.browser_restart_memory_mb,
+                    self.browser_refresh_memory_mb,
                 )
                 return True
+            if 0 < memory_mb < self.browser_refresh_memory_mb:
+                self._memory_refresh_triggered = False
 
-        if self.browser_restart_interval_seconds > 0:
-            elapsed = time.time() - self._last_browser_restart
-            if elapsed >= self.browser_restart_interval_seconds:
+        if self.browser_refresh_interval_seconds > 0:
+            elapsed = time.time() - self._last_browser_refresh
+            if elapsed >= self.browser_refresh_interval_seconds:
                 logger.warning(
-                    "Browser has been open for %.0f seconds; restarting to avoid memory buildup.",
+                    "Browser has been open for %.0f seconds; refreshing WhatsApp Web to limit memory buildup.",
                     elapsed,
                 )
                 return True
 
         return False
 
+    def _refresh_browser(self):
+        """Refresh WhatsApp Web in the current browser and wait for its logged-in UI."""
+        logger.info("Refreshing WhatsApp Web in the existing %s session...", self.browser_type.title())
+        self._last_browser_refresh = time.time()
+        self._logged_in = False
+        try:
+            self.driver.refresh()
+            self._wait_for_login(timeout=60)
+            if not self._logged_in:
+                logger.error("WhatsApp Web did not return to its logged-in state after refresh.")
+                return False
+            logger.info("WhatsApp Web refreshed successfully; continuing to monitor configured groups.")
+            return True
+        except Exception:
+            logger.error("WhatsApp Web refresh failed.", exc_info=True)
+            return False
+
     def _restart_browser(self):
-        """Close and reopen the Chrome session without losing the persistent profile login."""
-        logger.info("Restarting WhatsApp Chrome browser session...")
+        """Close and reopen the browser session without losing the persistent login."""
+        logger.info("Restarting WhatsApp %s browser session...", self.browser_type.title())
         self.shutdown()
-        self._last_browser_restart = time.time()
+        self._last_browser_refresh = time.time()
         self._logged_in = False
         if self.start():
-            logger.info("Chrome browser restarted successfully.")
+            logger.info("%s browser restarted successfully.", self.browser_type.title())
             return True
-        logger.error("Chrome browser restart failed.")
+        logger.error("%s browser restart failed.", self.browser_type.title())
         return False
 
     def _wait_for_login(self, timeout=300):
@@ -830,6 +913,125 @@ class WhatsAppMonitor:
             content = f"{msg.get('sender', '')}:{msg.get('text', '')}"
         return hashlib.md5(content.encode("utf-8")).hexdigest()
 
+    def _get_group_names(self):
+        with self._group_lock:
+            return list(self.group_names)
+
+    def _is_group_active(self, group_name):
+        with self._group_lock:
+            return any(name.casefold() == group_name.casefold() for name in self.group_names)
+
+    def _save_group_names(self, group_names):
+        if not self.config_path:
+            raise RuntimeError("The monitor config path is not set.")
+
+        with open(self.config_path, "r", encoding="utf-8-sig") as config_file:
+            config = json.load(config_file)
+        whatsapp_config = config.get("whatsapp")
+        if not isinstance(whatsapp_config, dict):
+            raise ValueError("The config file must contain a 'whatsapp' object.")
+
+        whatsapp_config["group_names"] = list(group_names)
+        whatsapp_config["group_name"] = group_names[0] if group_names else ""
+
+        temporary_path = None
+        try:
+            config_directory = os.path.dirname(os.path.abspath(self.config_path))
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=config_directory,
+                prefix=".config-",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary_file:
+                temporary_path = temporary_file.name
+                json.dump(config, temporary_file, ensure_ascii=False, indent=2)
+                temporary_file.write("\n")
+            os.replace(temporary_path, self.config_path)
+        finally:
+            if temporary_path and os.path.exists(temporary_path):
+                os.remove(temporary_path)
+
+    def _update_group_names(self, group_names):
+        normalized_names = [str(name).strip() for name in group_names if str(name).strip()]
+        normalized_keys = [name.casefold() for name in normalized_names]
+        if len(normalized_keys) != len(set(normalized_keys)):
+            raise ValueError("Group names must be unique, ignoring letter case.")
+
+        with self._group_lock:
+            previous_names = list(self.group_names)
+            self._save_group_names(normalized_names)
+            self.group_names = normalized_names
+            self.group_name = normalized_names[0] if normalized_names else ""
+
+            normalized_key_set = set(normalized_keys)
+            removed_keys = {
+                name.casefold()
+                for name in previous_names
+                if name.casefold() not in normalized_key_set
+            }
+            for baseline_key in list(self._startup_baseline_hashes):
+                if baseline_key.startswith("group:") and baseline_key[6:].casefold() in removed_keys:
+                    del self._startup_baseline_hashes[baseline_key]
+
+    def _handle_group_command(self, command_line):
+        command, _, argument = command_line.strip().partition(" ")
+        command = command.casefold()
+        group_name = argument.strip()
+
+        if command in ("groups", "list"):
+            group_names = self._get_group_names()
+            logger.info("Currently monitoring groups: %s", ", ".join(group_names) if group_names else "none")
+        elif command == "help":
+            logger.info("Group commands: add <name>, remove <name>, groups, help")
+        elif command == "add":
+            if not group_name:
+                logger.warning("Usage: add <WhatsApp group name>")
+                return
+            group_names = self._get_group_names()
+            if any(name.casefold() == group_name.casefold() for name in group_names):
+                logger.info("Group '%s' is already monitored.", group_name)
+                return
+            try:
+                self._update_group_names(group_names + [group_name])
+            except Exception:
+                logger.error("Could not save the updated group list; no runtime changes were applied.", exc_info=True)
+                return
+            logger.info("Added group '%s'. It will be scanned on the next polling cycle.", group_name)
+        elif command == "remove":
+            if not group_name:
+                logger.warning("Usage: remove <WhatsApp group name>")
+                return
+            group_names = self._get_group_names()
+            remaining_names = [
+                name for name in group_names if name.casefold() != group_name.casefold()
+            ]
+            if len(remaining_names) == len(group_names):
+                logger.warning("Group '%s' is not currently monitored.", group_name)
+                return
+            try:
+                self._update_group_names(remaining_names)
+            except Exception:
+                logger.error("Could not save the updated group list; no runtime changes were applied.", exc_info=True)
+                return
+            logger.info("Removed group '%s'.", group_name)
+        elif command_line.strip():
+            logger.warning("Unknown group command. Type 'help' to see available commands.")
+
+    def _group_command_loop(self):
+        logger.info("Live group commands: add <name>, remove <name>, groups, help")
+        while True:
+            try:
+                command_line = input("groups> ")
+            except EOFError:
+                logger.info("Console input closed; live group commands are disabled.")
+                return
+            except OSError:
+                logger.error("Could not read live group commands from the console.", exc_info=True)
+                return
+            self._handle_group_command(command_line)
+
     # ------------------------------------------------------------------
     # Main monitoring loop
     # ------------------------------------------------------------------
@@ -839,7 +1041,8 @@ class WhatsAppMonitor:
         logger.info("Starting message monitoring loop...")
         logger.info(f"Polling every {self.poll_interval} seconds")
         logger.info(f"Signal file: {self.signal_output_path}")
-        logger.info(f"Monitoring groups: {', '.join(self.group_names) if self.group_names else 'NONE'}")
+        group_names = self._get_group_names()
+        logger.info(f"Monitoring groups: {', '.join(group_names) if group_names else 'NONE'}")
 
         if self.clear_signal_queue_on_startup:
             logger.info("Clearing stale queued signal file before startup baseline is loaded.")
@@ -853,35 +1056,66 @@ class WhatsAppMonitor:
         self._seen_message_hashes = set()
         self._startup_baseline_hashes = {}
 
-        if not self.group_names:
-            logger.error("No WhatsApp groups configured. Add group_name or group_names to config.json.")
-            return
+        command_thread = threading.Thread(
+            target=self._group_command_loop,
+            name="group-command-input",
+            daemon=True,
+        )
+        command_thread.start()
+        if not group_names:
+            logger.warning("No groups configured. Use 'add <group name>' in the console to start monitoring one.")
 
         while True:
             try:
                 self._log_browser_memory()
-                if self._should_restart_browser():
-                    self._restart_browser()
+                if self._should_refresh_browser():
+                    if not self._refresh_browser():
+                        logger.warning("Falling back to a full browser restart after the WhatsApp Web refresh failed.")
+                        self._restart_browser()
                     continue
 
-                for group_name in self.group_names:
+                group_names = self._get_group_names()
+                if not group_names:
+                    time.sleep(self.poll_interval)
+                    continue
+
+                for group_name in group_names:
+                    if not self._is_group_active(group_name):
+                        continue
                     if not self._open_group_chat(group_name):
                         logger.warning(f"Skipping group {group_name} because it could not be opened.")
                         continue
+                    if not self._is_group_active(group_name):
+                        continue
 
                     baseline_key = f"group:{group_name}"
-                    if baseline_key not in self._startup_baseline_hashes:
-                        self._startup_baseline_hashes[baseline_key] = set()
-                        for msg in self._extract_messages():
-                            self._startup_baseline_hashes[baseline_key].add(self._message_hash(msg))
-                        logger.info(f"Startup baseline loaded for group '{group_name}': {len(self._startup_baseline_hashes[baseline_key])} historical messages ignored.")
+                    with self._group_lock:
+                        baseline_loaded = baseline_key in self._startup_baseline_hashes
+                    if not baseline_loaded:
+                        baseline_hashes = {
+                            self._message_hash(msg) for msg in self._extract_messages()
+                        }
+                        with self._group_lock:
+                            if group_name.casefold() in {
+                                name.casefold() for name in self.group_names
+                            }:
+                                self._startup_baseline_hashes[baseline_key] = baseline_hashes
+                                baseline_loaded = True
+                        if baseline_loaded:
+                            logger.info(f"Startup baseline loaded for group '{group_name}': {len(baseline_hashes)} historical messages ignored.")
 
                     messages = self._extract_messages()
+                    if not self._is_group_active(group_name):
+                        continue
+                    with self._group_lock:
+                        startup_baseline_hashes = set(
+                            self._startup_baseline_hashes.get(baseline_key, set())
+                        )
 
                     new_messages = []
                     for msg in messages:
                         h = self._message_hash(msg)
-                        if h in self._startup_baseline_hashes.get(baseline_key, set()):
+                        if h in startup_baseline_hashes:
                             continue
                         if h not in self._seen_message_hashes:
                             self._seen_message_hashes.add(h)
@@ -916,12 +1150,34 @@ class WhatsAppMonitor:
                                            f"Entry: {signal.entry_min}-{signal.entry_max} "
                                            f"SL: {signal.stop_loss} ({signal.sl_type}) "
                                            f"TPs: {signal.take_profits} ({signal.tp_type})")
+                                trade_event_logger.info(
+                                    "signal_detected signal_id=%s side=%s symbol=%s entry=%s-%s sl=%s tp=%s raw=%s",
+                                    getattr(signal, "signal_id", ""),
+                                    signal.side,
+                                    signal.symbol,
+                                    signal.entry_min,
+                                    signal.entry_max,
+                                    signal.stop_loss,
+                                    signal.take_profits,
+                                    msg.get("text", "")[:200],
+                                )
 
                                 written = self.writer.write_signal(signal)
                                 if written:
                                     logger.info(f"Signal written to file: {signal.signal_id}")
+                                    trade_event_logger.info(
+                                        "signal_written signal_id=%s side=%s symbol=%s file=%s",
+                                        signal.signal_id,
+                                        signal.side,
+                                        signal.symbol,
+                                        getattr(self.writer, "output_path", "signals.txt"),
+                                    )
                                 else:
                                     logger.debug(f"Signal not written (duplicate or error): {signal.signal_id}")
+                                    trade_event_logger.warning(
+                                        "signal_skipped signal_id=%s reason=duplicate_or_error",
+                                        getattr(signal, "signal_id", ""),
+                                    )
                             else:
                                 logger.debug(f"Not a signal: {msg['text'][:80]}")
 
@@ -996,6 +1252,7 @@ def main():
     setup_logging(config)
 
     monitor = WhatsAppMonitor(config)
+    monitor.config_path = os.path.abspath(config_path)
 
     try:
         if monitor.start():
