@@ -593,16 +593,16 @@ void UpdateBreakEvenStops()
       string side = (posType == POSITION_TYPE_BUY) ? "BUY" : "SELL";
       if(profitDistance <= 0)
       {
-         LogStopDecision("stop_decision|manager=BE|ticket=" + IntegerToString((int)ticket) +
-                         "|side=" + side +
-                         "|open=" + DoubleToString(openPrice, Digits()) +
+         LogStopDecision("BE|ID=" + IntegerToString((int)ticket) +
+                         "|" + side +
+                         "|opn=" + DoubleToString(openPrice, Digits()) +
                          "|bid=" + DoubleToString(bid, Digits()) +
                          "|ask=" + DoubleToString(ask, Digits()) +
-                         "|current_stop=" + DoubleToString(currentStop, Digits()) +
-                         "|profit_distance=" + DoubleToString(profitDistance, Digits()) +
-                         "|be_distance=" + DoubleToString(BreakEvenDistance, Digits()) +
-                         "|be_step_distance=" + DoubleToString(BreakEvenStepDistance, Digits()) +
-                         "|decision=NO_CHANGE|reason=position_not_in_profit", ticket);
+                         "|curr_stp=" + DoubleToString(currentStop, Digits()) +
+                         "|profit_dst=" + DoubleToString(profitDistance, Digits()) +
+                         "|be_dst=" + DoubleToString(BreakEvenDistance, Digits()) +
+                         "|be_stp_dst=" + DoubleToString(BreakEvenStepDistance, Digits()) +
+                         "|dec=NO_CHANGE|reason=position_not_in_profit", ticket);
          continue;
       }
 
@@ -646,23 +646,23 @@ void UpdateBreakEvenStops()
 
       if(newStop > 0 && newStop != currentStop)
       {
-         LogStopDecision("stop_decision|manager=BE|ticket=" + IntegerToString((int)ticket) +
-                         "|side=" + side +
-                         "|open=" + DoubleToString(openPrice, Digits()) +
+         LogStopDecision("BE|ID=" + IntegerToString((int)ticket) +
+                         "|" + side +
+                         "|opn=" + DoubleToString(openPrice, Digits()) +
                          "|bid=" + DoubleToString(bid, Digits()) +
                          "|ask=" + DoubleToString(ask, Digits()) +
-                         "|current_price=" + DoubleToString(currentPrice, Digits()) +
-                         "|current_stop=" + DoubleToString(currentStop, Digits()) +
-                         "|profit_distance=" + DoubleToString(profitDistance, Digits()) +
-                         "|be_distance=" + DoubleToString(BreakEvenDistance, Digits()) +
-                         "|be_threshold_met=" + (beThresholdMet ? "true" : "false") +
-                         "|be_reason=" + beReason +
-                         "|be_step_distance=" + DoubleToString(BreakEvenStepDistance, Digits()) +
-                         "|step_threshold=" + DoubleToString(BreakEvenDistance + BreakEvenStepDistance, Digits()) +
-                         "|step_threshold_met=" + (stepThresholdMet ? "true" : "false") +
-                         "|step_candidate=" + DoubleToString(stepPrice, Digits()) +
-                         "|step_reason=" + stepReason +
-                         "|decision=MODIFY|proposed_stop=" + DoubleToString(newStop, Digits()), ticket);
+                         "|curr_price=" + DoubleToString(currentPrice, Digits()) +
+                         "|curr_stop=" + DoubleToString(currentStop, Digits()) +
+                         "|profit_dst=" + DoubleToString(profitDistance, Digits()) +
+                         "|be_dst=" + DoubleToString(BreakEvenDistance, Digits()) +
+                         "|be_thr_met=" + (beThresholdMet ? "true" : "false") +
+                         "|be_reas=" + beReason +
+                         "|be_step_dst=" + DoubleToString(BreakEvenStepDistance, Digits()) +
+                         "|step_thre=" + DoubleToString(BreakEvenDistance + BreakEvenStepDistance, Digits()) +
+                         "|step_thre_met=" + (stepThresholdMet ? "true" : "false") +
+                         "|step_new=" + DoubleToString(stepPrice, Digits()) +
+                         "|step_reas=" + stepReason +
+                         "|dec=MODIFY|proposed_stop=" + DoubleToString(newStop, Digits()), ticket);
          bool ok = trade.PositionModify(ticket, newStop, takeProfit);
          LogStopDecision("stop_modify_result|manager=BE|ticket=" + IntegerToString((int)ticket) +
                          "|success=" + (ok ? "true" : "false") +
@@ -671,22 +671,22 @@ void UpdateBreakEvenStops()
                          "|requested_stop=" + DoubleToString(newStop, Digits()), ticket);
       }
       else
-         LogStopDecision("stop_decision|manager=BE|ticket=" + IntegerToString((int)ticket) +
-                         "|side=" + side +
-                         "|open=" + DoubleToString(openPrice, Digits()) +
-                         "|current_price=" + DoubleToString(currentPrice, Digits()) +
-                         "|current_stop=" + DoubleToString(currentStop, Digits()) +
-                         "|profit_distance=" + DoubleToString(profitDistance, Digits()) +
-                         "|be_distance=" + DoubleToString(BreakEvenDistance, Digits()) +
-                         "|be_threshold_met=" + (beThresholdMet ? "true" : "false") +
-                         "|be_reason=" + beReason +
-                         "|be_step_distance=" + DoubleToString(BreakEvenStepDistance, Digits()) +
-                         "|step_threshold=" + DoubleToString(BreakEvenDistance + BreakEvenStepDistance, Digits()) +
-                         "|step_threshold_met=" + (stepThresholdMet ? "true" : "false") +
-                         "|step_candidate=" + DoubleToString(stepPrice, Digits()) +
-                         "|step_reason=" + stepReason +
-                         "|decision=NO_CHANGE|proposed_stop=" + DoubleToString(newStop, Digits()) +
-                         "|reason=no_more_favorable_stop", ticket);
+         LogStopDecision("BE|ID=" + IntegerToString((int)ticket) +
+                         "|" + side +
+                         "|opn=" + DoubleToString(openPrice, Digits()) +
+                         "|curr_price=" + DoubleToString(currentPrice, Digits()) +
+                         "|curr_stp=" + DoubleToString(currentStop, Digits()) +
+                         "|profit_dst=" + DoubleToString(profitDistance, Digits()) +
+                         "|be_dst=" + DoubleToString(BreakEvenDistance, Digits()) +
+                         "|be_thr_met=" + (beThresholdMet ? "true" : "false") +
+                         "|be_reas=" + beReason +
+                         "|be_step_dst=" + DoubleToString(BreakEvenStepDistance, Digits()) +
+                         "|step_thr=" + DoubleToString(BreakEvenDistance + BreakEvenStepDistance, Digits()) +
+                         "|step_thre_met=" + (stepThresholdMet ? "true" : "false") +
+                         "|step_new=" + DoubleToString(stepPrice, Digits()) +
+                         "|step_reas=" + stepReason +
+                         "|dec=NO_CHANGE|proposed_stop=" + DoubleToString(newStop, Digits()) +
+                         "|reas=no_more_favorable_stop", ticket);
    }
 }
 
@@ -936,15 +936,65 @@ bool SavePendingSignal(const string signalId, const string side, const string sy
    return(true);
 }
 
+string GetProcessedSignalFileName()
+{
+   string processedFile = SignalFileName;
+   int pos = StringFind(processedFile, ".txt");
+   if(pos > 0)
+      processedFile = StringSubstr(processedFile, 0, pos) + ".processed.txt";
+   return(processedFile);
+}
+
+bool LoadProcessedSignalIdsFromFile()
+{
+   string processedFile = GetProcessedSignalFileName();
+   if(!FileIsExist(processedFile))
+   {
+      Print("SimpleSignalTrader: no processed signal ledger found: ", processedFile);
+      return(true);
+   }
+
+   int handle = FileOpen(processedFile, FILE_READ | FILE_TXT | FILE_ANSI);
+   if(handle == INVALID_HANDLE)
+   {
+      Print("SimpleSignalTrader: could not read processed ledger -> ", processedFile, " error=", GetLastError());
+      return(false);
+   }
+
+   int loadedCount = 0;
+   while(!FileIsEnding(handle))
+   {
+      string line = FileReadString(handle);
+      StringTrimLeft(line);
+      StringTrimRight(line);
+      if(StringLen(line) == 0)
+         continue;
+
+      string parts[];
+      int partCount = StringSplit(line, '|', parts);
+      string signalId = (partCount > 0) ? parts[0] : "";
+      StringTrimLeft(signalId);
+      StringTrimRight(signalId);
+      if(StringLen(signalId) == 0 || IsSignalAlreadyProcessed(signalId))
+         continue;
+
+      int size = ArraySize(g_processedSignalIds);
+      ArrayResize(g_processedSignalIds, size + 1);
+      g_processedSignalIds[size] = signalId;
+      loadedCount++;
+   }
+   FileClose(handle);
+
+   Print("SimpleSignalTrader: loaded ", loadedCount, " processed signal IDs from ledger: ", processedFile);
+   return(true);
+}
+
 void AppendProcessedSignalIdToFile(const string signalId)
 {
    if(StringLen(signalId) == 0)
       return;
 
-   string processedFile = SignalFileName;
-   int pos = StringFind(processedFile, ".txt");
-   if(pos > 0)
-      processedFile = StringSubstr(processedFile, 0, pos) + ".processed.txt";
+   string processedFile = GetProcessedSignalFileName();
 
    int handle = FileOpen(processedFile, FILE_READ | FILE_WRITE | FILE_TXT | FILE_ANSI);
    if(handle == INVALID_HANDLE)
@@ -978,34 +1028,6 @@ void MarkSignalProcessed(const string signalId)
    WriteSignalEvent(signalId, "processed_signal|signalId=" + signalId);
 }
 
-void LoadProcessedSignalIdsFromQueue(const string content)
-{
-   if(StringLen(content) == 0)
-      return;
-
-   string lines[];
-   int count = StringSplit(content, '\n', lines);
-   for(int i = 0; i < count; i++)
-   {
-      string line = lines[i];
-      StringTrimLeft(line);
-      StringTrimRight(line);
-      if(StringLen(line) == 0)
-         continue;
-
-      string parts[];
-      int partCount = StringSplit(line, '|', parts);
-      if(partCount < 1)
-         continue;
-
-      string signalId = parts[0];
-      StringTrimLeft(signalId);
-      StringTrimRight(signalId);
-      if(StringLen(signalId) > 0)
-         MarkSignalProcessed(signalId);
-   }
-}
-
 void ClearSignalFilesAtStartup()
 {
    int handle = FileOpen(SignalFileName, FILE_WRITE | FILE_TXT | FILE_ANSI);
@@ -1037,14 +1059,10 @@ int OnInit()
               "|zero_trailing_distance_disables=true" +
               "|break_even_distance=" + DoubleToString(BreakEvenDistance, Digits()) +
               "|break_even_step_distance=" + DoubleToString(BreakEvenStepDistance, Digits()));
-   ClearSignalFilesAtStartup();
+   if(!LoadProcessedSignalIdsFromFile())
+      return(INIT_FAILED);
 
-   string startupContent = ReadSignalFileContent(SignalFileName);
-   if(StringLen(startupContent) > 0)
-   {
-      LoadProcessedSignalIdsFromQueue(startupContent);
-      Print("SimpleSignalTrader: loaded ", ArraySize(g_processedSignalIds), " existing signal IDs from startup queue.");
-   }
+   ClearSignalFilesAtStartup();
 
    int timerSeconds = PollSeconds;
    if(timerSeconds < 1)
@@ -1083,7 +1101,7 @@ void UpdateTrailingStops()
       static bool zeroDistanceLogged = false;
       if(!zeroDistanceLogged)
       {
-         LogStopDecision("stop_decision|manager=TRAILING|decision=DISABLED|reason=trailing_stop_price_not_positive|trailing_stop_price=" +
+         LogStopDecision("TRAIL|dec=DISABLED|reason=trailing_stop_price_not_positive|trailing_stop_price=" +
                          DoubleToString(TrailingStopPrice, Digits()));
          zeroDistanceLogged = true;
       }
@@ -1148,38 +1166,38 @@ void UpdateTrailingStops()
 
       if(newStop > 0 && newStop != currentStop)
       {
-         LogStopDecision("stop_decision|manager=TRAILING|ticket=" + IntegerToString((int)ticket) +
-                         "|side=" + side +
-                         "|open=" + DoubleToString(openPrice, Digits()) +
+         LogStopDecision("TRAIL|ticket=" + IntegerToString((int)ticket) +
+                         "|" + side +
+                         "|opn=" + DoubleToString(openPrice, Digits()) +
                          "|bid=" + DoubleToString(bid, Digits()) +
                          "|ask=" + DoubleToString(ask, Digits()) +
-                         "|current_stop=" + DoubleToString(currentStop, Digits()) +
-                         "|profit_distance=" + DoubleToString(profitDistance, Digits()) +
-                         "|trail_distance=" + DoubleToString(trailDistance, Digits()) +
-                         "|threshold_met=" + (thresholdMet ? "true" : "false") +
-                         "|candidate_stop=" + DoubleToString(candidate, Digits()) +
-                         "|candidate_advances_stop=" + (candidateAdvancesStop ? "true" : "false") +
-                         "|decision=MODIFY|proposed_stop=" + DoubleToString(newStop, Digits()), ticket);
+                         "|cur_stp=" + DoubleToString(currentStop, Digits()) +
+                         "|profit_dst=" + DoubleToString(profitDistance, Digits()) +
+                         "|trail_dst=" + DoubleToString(trailDistance, Digits()) +
+                         "|thr_met=" + (thresholdMet ? "true" : "false") +
+                         "|new_stp=" + DoubleToString(candidate, Digits()) +
+                         "|new_ad_stp=" + (candidateAdvancesStop ? "true" : "false") +
+                         "|dec=MODIFY|proposed_stop=" + DoubleToString(newStop, Digits()), ticket);
          bool ok = trade.PositionModify(ticket, newStop, takeProfit);
          LogStopDecision("stop_modify_result|manager=TRAILING|ticket=" + IntegerToString((int)ticket) +
                          "|success=" + (ok ? "true" : "false") +
                          "|retcode=" + IntegerToString((int)trade.ResultRetcode()) +
                          "|retcode_description=" + trade.ResultRetcodeDescription() +
-                         "|requested_stop=" + DoubleToString(newStop, Digits()), ticket);
+                         "|requested_stp=" + DoubleToString(newStop, Digits()), ticket);
       }
       else
-         LogStopDecision("stop_decision|manager=TRAILING|ticket=" + IntegerToString((int)ticket) +
+         LogStopDecision("TRAIL|ID=" + IntegerToString((int)ticket) +
                          "|side=" + side +
                          "|open=" + DoubleToString(openPrice, Digits()) +
                          "|bid=" + DoubleToString(bid, Digits()) +
                          "|ask=" + DoubleToString(ask, Digits()) +
-                         "|current_stop=" + DoubleToString(currentStop, Digits()) +
-                         "|profit_distance=" + DoubleToString(profitDistance, Digits()) +
-                         "|trail_distance=" + DoubleToString(trailDistance, Digits()) +
-                         "|threshold_met=" + (thresholdMet ? "true" : "false") +
-                         "|candidate_stop=" + DoubleToString(candidate, Digits()) +
-                         "|candidate_advances_stop=" + (candidateAdvancesStop ? "true" : "false") +
-                         "|decision=NO_CHANGE|reason=" + (thresholdMet ? "candidate_not_more_favorable" : "profit_not_above_trail_distance"), ticket);
+                         "|curr_stp=" + DoubleToString(currentStop, Digits()) +
+                         "|profit_dst=" + DoubleToString(profitDistance, Digits()) +
+                         "|trail_dst=" + DoubleToString(trailDistance, Digits()) +
+                         "|thr_met=" + (thresholdMet ? "true" : "false") +
+                         "|new_stp=" + DoubleToString(candidate, Digits()) +
+                         "|new_ad_stp=" + (candidateAdvancesStop ? "true" : "false") +
+                         "|dec=NO_CHANGE|reason=" + (thresholdMet ? "candidate_not_more_favorable" : "profit_not_above_trail_distance"), ticket);
    }
 }
 
