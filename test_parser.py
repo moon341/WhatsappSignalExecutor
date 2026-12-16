@@ -604,6 +604,26 @@ def test_signal_id_is_time_based_for_repeated_messages():
     print("PASS: test_signal_id_is_time_based_for_repeated_messages")
 
 
+def test_monitor_message_hash_keeps_groups_separate():
+    mon = monitor.WhatsAppMonitor.__new__(monitor.WhatsAppMonitor)
+    msg = {"text": "BUY XAUUSD", "sender": "Alice", "message_id": ""}
+
+    main_hash = mon._message_hash(msg, "Main Group")
+    rare_hash = mon._message_hash(msg, "Rare Group")
+
+    assert main_hash != rare_hash
+
+
+def test_monitor_does_not_extract_when_active_chat_is_another_group():
+    mon = monitor.WhatsAppMonitor.__new__(monitor.WhatsAppMonitor)
+    mon.driver = None
+    mon._active_group_name = "Other Group"
+    mon.MESSAGE_SELECTORS = []
+    mon.max_messages = 20
+
+    assert mon._extract_messages("Main Group") == []
+
+
 def test_monitor_ignores_startup_history_and_dedupes_new_messages_once():
     """Only messages created after startup should be considered, and duplicates should be ignored."""
     import tempfile
@@ -776,6 +796,8 @@ if __name__ == "__main__":
     test_limit_sl_is_capped_at_7_price_units()
     test_signal_writer_keeps_only_last_100_signals()
     test_signal_id_is_time_based_for_repeated_messages()
+    test_monitor_message_hash_keeps_groups_separate()
+    test_monitor_does_not_extract_when_active_chat_is_another_group()
     test_config_loader_supports_local_secret_file_and_environment()
     test_pip_to_price_ratio_is_configurable()
 

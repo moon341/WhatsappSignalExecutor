@@ -38,6 +38,7 @@ from selenium.common.exceptions import (
     NoSuchElementException,
     StaleElementReferenceException,
     WebDriverException,
+    ElementClickInterceptedException,
 )
 
 from parser import SignalParser
@@ -311,6 +312,7 @@ class WhatsAppMonitor:
         self.driver = None
         self._seen_message_hashes = set()
         self._logged_in = False
+        self._active_group_name = ""
 
     # ------------------------------------------------------------------
     # Browser / Selenium setup
@@ -482,6 +484,27 @@ class WhatsAppMonitor:
             except Exception:
                 continue
         return []
+
+    def _click_element(self, element, scroll=True):
+        """Click a WhatsApp UI element, falling back to JavaScript when an overlay intercepts it."""
+        if scroll:
+            try:
+                self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", element)
+                time.sleep(0.25)
+            except (StaleElementReferenceException, WebDriverException):
+                return False
+
+        try:
+            element.click()
+            return True
+        except ElementClickInterceptedException:
+            try:
+                self.driver.execute_script("arguments[0].click();", element)
+                return True
+            except (StaleElementReferenceException, WebDriverException):
+                return False
+        except (StaleElementReferenceException, WebDriverException):
+            return False
 
     # ------------------------------------------------------------------
     # WhatsApp Web interaction
@@ -775,12 +798,9 @@ class WhatsAppMonitor:
                         try:
                             title_elem = entry.find_element(By.CSS_SELECTOR, title_sel)
                             title = title_elem.get_attribute("title")
-                            if title and target_group.lower() in title.lower():
-                                # Scroll into view and click
-                                self.driver.execute_script("arguments[0].scrollIntoView(true);", entry)
-                                time.sleep(0.5)
-                                entry.click()
-                                group_found = True
+                            if title and title.strip().casefold() == target_group.strip().casefold():
+                                if self._click_element(entry):
+                                    group_found = True
                                 #logger.info(f"Found and opened group: {title}")
                                 break
                         except (NoSuchElementException, StaleElementReferenceException):
@@ -790,12 +810,32 @@ class WhatsAppMonitor:
                 except (NoSuchElementException, StaleElementReferenceException):
                     continue
 
+            # If no exact title exists in the loaded entries, allow a safe partial match.
+            if not group_found:
+                for entry in entries:
+                    try:
+                        for title_sel in self.CHAT_TITLE_SELECTORS:
+                            try:
+                                title_elem = entry.find_element(By.CSS_SELECTOR, title_sel)
+                                title = title_elem.get_attribute("title")
+                                if title and target_group.lower() in title.lower():
+                                    if self._click_element(entry):
+                                        group_found = True
+                                    break
+                            except (NoSuchElementException, StaleElementReferenceException):
+                                continue
+                        if group_found:
+                            break
+                    except (NoSuchElementException, StaleElementReferenceException):
+                        continue
+
             if not group_found:
                 # Try using the search box without noisy console output.
                 try:
                     search_box = self._find_element_by_selectors(self.SEARCH_BOX_SELECTORS, timeout=5)
                     if search_box:
-                        search_box.click()
+                        if not self._click_element(search_box, scroll=False):
+                            raise ElementClickInterceptedException("WhatsApp search box could not be clicked")
                         time.sleep(1)
                         # Clear any existing text
                         self.driver.execute_script("""
@@ -817,9 +857,9 @@ class WhatsAppMonitor:
                                     try:
                                         title_elem = entry.find_element(By.CSS_SELECTOR, title_sel)
                                         title = title_elem.get_attribute("title")
-                                        if title and target_group.lower() in title.lower():
-                                            entry.click()
-                                            group_found = True
+                                        if title and title.strip().casefold() == target_group.strip().casefold():
+                                            if self._click_element(entry):
+                                                group_found = True
                                             break
                                     except (NoSuchElementException, StaleElementReferenceException):
                                         continue
@@ -843,31 +883,157 @@ class WhatsAppMonitor:
             self._take_screenshot("group_not_found.png")
             return False
 
+        # WhatsApp swaps conversation DOM asynchronously and header markup is unstable.
+        # Once the exact matching chat entry is clicked, wait for the conversation
+        # surface to settle instead of guessing the title from unrelated header text.
+        try:
+            WebDriverWait(self.driver, 8).until(
+                EC.presence_of_element_located((By.CSS_SELECTOR, "#main"))
+            )
+        except TimeoutException:
+            logger.warning("Chat '%s' was clicked, but WhatsApp's conversation pane did not appear.", target_group)
+            return False
+
         time.sleep(2)
+        self._active_group_name = target_group
         return True
 
-    def _extract_messages(self):
+    def _get_active_chat_title(self, expected_group=""):
+        """Read the title from the currently open conversation header."""
+        try:
+            title = self.driver.execute_script("""
+                const expected = arguments.length ? String(arguments[0] || '').trim() : '';
+
+                // WhatsApp marks the currently selected chat in the chat list.
+                // This is more reliable than the conversation header when WhatsApp
+                // exposes group metadata or utility buttons inside that header.
+                const selectedSelectors = [
+                    '[data-testid="cell-frame-container"][aria-selected="true"]',
+                    '[role="listitem"][aria-selected="true"]',
+                    '[role="row"][aria-selected="true"]',
+                    '[data-testid="cell-frame-container"][data-active="true"]'
+                ];
+                for (const selector of selectedSelectors) {
+                    const selected = document.querySelector(selector);
+                    if (!selected) continue;
+                    const titled = selected.querySelector('[title]');
+                    if (titled) {
+                        const value = String(titled.getAttribute('title') || '').trim();
+                        if (value) return value;
+                    }
+                    const named = selected.querySelector('span[dir="auto"][title]');
+                    if (named) {
+                        const value = String(named.getAttribute('title') || named.textContent || '').trim();
+                        if (value) return value;
+                    }
+                }
+
+                const generic = new Set([
+                    'group info', 'chat info', 'contact info', 'search', 'menu',
+                    'video call', 'voice call', 'add', 'more', 'you', 'announcements'
+                ]);
+                const header = document.querySelector('[data-testid="conversation-header"]')
+                    || document.querySelector('#main header');
+                if (!header) {
+                    return "";
+                }
+
+                const candidates = [];
+                const addCandidate = (value) => {
+                    const text = String(value || '').trim();
+                    if (text && !generic.has(text.toLowerCase()) && !candidates.includes(text)) {
+                        candidates.push(text);
+                    }
+                };
+
+                header.querySelectorAll('[title]').forEach((element) => {
+                    addCandidate(element.getAttribute('title'));
+                });
+                header.querySelectorAll('span[dir="auto"][title]').forEach((element) => {
+                    addCandidate(element.getAttribute('title'));
+                    addCandidate(element.textContent);
+                });
+
+                if (expected) {
+                    const exact = candidates.find((value) =>
+                        value.toLowerCase() === expected.toLowerCase()
+                    );
+                    if (exact) {
+                        return exact;
+                    }
+                    const partial = candidates.find((value) =>
+                        value.toLowerCase().includes(expected.toLowerCase())
+                        || expected.toLowerCase().includes(value.toLowerCase())
+                    );
+                    if (partial) {
+                        return partial;
+                    }
+                }
+
+                return candidates[0] || "";
+            """, expected_group)
+            return str(title).strip() if title else ""
+        except WebDriverException:
+            return ""
+
+    def _extract_messages(self, expected_group: str = ""):
         """
-        Extract visible messages from the active group chat.
+        Extract loaded messages from the active group chat.
         Returns list of dicts: {"text": str, "sender": str, "timestamp": str}
         """
         messages = []
 
+        if expected_group:
+            active_group = getattr(self, "_active_group_name", "")
+            if active_group and active_group.strip().casefold() != expected_group.strip().casefold():
+                logger.debug(
+                    "Skipping message extraction: expected '%s', internal active chat is '%s'",
+                    expected_group,
+                    active_group,
+                )
+                return messages
+
+        # WhatsApp Web virtualizes/updates the conversation DOM. Move to the newest
+        # part of the chat before reading so bursts are not left above the viewport.
+        try:
+            self.driver.execute_script("""
+                const pane = document.querySelector('[data-testid="conversation-panel-messages"]')
+                    || document.querySelector('#main [data-testid="conversation-panel-messages"]');
+                if (pane) {
+                    pane.scrollTop = pane.scrollHeight;
+                } else {
+                    const main = document.querySelector('#main');
+                    if (main) {
+                        const candidates = main.querySelectorAll('div');
+                        for (const candidate of candidates) {
+                            if (candidate.scrollHeight > candidate.clientHeight + 100) {
+                                candidate.scrollTop = candidate.scrollHeight;
+                                break;
+                            }
+                        }
+                    }
+                }
+            """)
+            time.sleep(0.15)
+        except WebDriverException:
+            pass
+
         message_elements = self._find_elements_by_selectors(self.MESSAGE_SELECTORS)
 
-        for elem in message_elements[-self.max_messages:]:
+        for elem in message_elements:
             try:
                 # Get message text
                 text = ""
                 for text_sel in self.MESSAGE_TEXT_SELECTORS:
                     try:
                         text_elems = elem.find_elements(By.CSS_SELECTOR, text_sel)
+                        collected = []
                         for te in text_elems:
                             t = te.text.strip()
-                            if t:
-                                text = t
-                                break
-                        if text:
+                            if t and t not in collected:
+                                collected.append(t)
+                        if collected:
+                            text = " ".join(collected)
                             break
                     except (NoSuchElementException, StaleElementReferenceException):
                         continue
@@ -889,6 +1055,16 @@ class WhatsAppMonitor:
                     pass
 
                 message_id = elem.get_attribute("data-id") or elem.get_attribute("id") or ""
+                if not message_id:
+                    message_id = elem.get_attribute("data-pre-plain-text") or ""
+                if not message_id:
+                    try:
+                        message_id = elem.find_element(
+                            By.CSS_SELECTOR,
+                            '[data-pre-plain-text], [data-id]',
+                        ).get_attribute("data-pre-plain-text") or ""
+                    except (NoSuchElementException, StaleElementReferenceException):
+                        pass
 
                 messages.append({
                     "text": text,
@@ -905,12 +1081,12 @@ class WhatsAppMonitor:
 
         return messages
 
-    def _message_hash(self, msg: dict) -> str:
-        """Create a stable hash for deduplication using message ID or sender/text."""
+    def _message_hash(self, msg: dict, group_name: str = "") -> str:
+        """Create a stable hash for deduplication using message ID or group/sender/text."""
         if msg.get("message_id"):
             content = msg["message_id"]
         else:
-            content = f"{msg.get('sender', '')}:{msg.get('text', '')}"
+            content = f"{group_name}:{msg.get('sender', '')}:{msg.get('text', '')}"
         return hashlib.md5(content.encode("utf-8")).hexdigest()
 
     def _get_group_names(self):
@@ -1093,7 +1269,7 @@ class WhatsAppMonitor:
                         baseline_loaded = baseline_key in self._startup_baseline_hashes
                     if not baseline_loaded:
                         baseline_hashes = {
-                            self._message_hash(msg) for msg in self._extract_messages()
+                            self._message_hash(msg, group_name) for msg in self._extract_messages(group_name)
                         }
                         with self._group_lock:
                             if group_name.casefold() in {
@@ -1104,7 +1280,7 @@ class WhatsAppMonitor:
                         if baseline_loaded:
                             logger.info(f"Startup baseline loaded for group '{group_name}': {len(baseline_hashes)} historical messages ignored.")
 
-                    messages = self._extract_messages()
+                    messages = self._extract_messages(group_name)
                     if not self._is_group_active(group_name):
                         continue
                     with self._group_lock:
@@ -1114,7 +1290,7 @@ class WhatsAppMonitor:
 
                     new_messages = []
                     for msg in messages:
-                        h = self._message_hash(msg)
+                        h = self._message_hash(msg, group_name)
                         if h in startup_baseline_hashes:
                             continue
                         if h not in self._seen_message_hashes:
@@ -1186,6 +1362,12 @@ class WhatsAppMonitor:
             except KeyboardInterrupt:
                 logger.info("Monitoring stopped by user (Ctrl+C)")
                 break
+            except ElementClickInterceptedException as e:
+                logger.warning("WhatsApp UI temporarily obscured a click; retrying: %s", e)
+                time.sleep(2)
+            except StaleElementReferenceException:
+                logger.debug("WhatsApp refreshed an element while polling; retrying.")
+                time.sleep(1)
             except WebDriverException as e:
                 logger.error(f"Browser error: {e}")
                 logger.info("Attempting to reconnect in 10 seconds...")
