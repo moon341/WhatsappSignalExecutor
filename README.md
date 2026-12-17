@@ -95,6 +95,22 @@ start_monitor.bat
 
 **First run:** Chrome opens WhatsApp Web. Scan the QR code (WhatsApp → Settings → Linked Devices → Link a Device). The session persists for future runs.
 
+The monitor refreshes the WhatsApp Web page in the existing browser session when its configured runtime or memory threshold is reached, instead of routinely restarting the browser. If the refresh cannot restore the logged-in view, it falls back to a full browser restart. Configure `browser_refresh_interval_seconds` and `browser_refresh_memory_mb` in the `whatsapp` section; the previous `browser_restart_*` setting names are still accepted for existing configs.
+
+While the monitor is running, use its console to manage groups: `add <group name>`, `remove <group name>`, `groups`, or `help`. Group changes are saved to the active `config.json` and take effect on the next polling cycle.
+
+### Trade Dashboard History
+
+Each time the trade dashboard starts, it rebuilds `logs\trade_history.sqlite3` from the current EA and monitor logs. Database rows no longer represented in those logs are removed. Keep the log files as the source of truth; the dashboard then syncs new log entries while it remains running.
+
+To clean old EA log entries manually, run:
+
+```cmd
+python clean_ea_trade_log.py 3
+```
+
+This keeps entries dated on or after the local execution date minus three days (the cutoff date is included) and creates a timestamped backup beside the log. The script uses the EA log beside the configured signal file by default; pass `--log-file PATH` to select another file. Stop MT5/the EA before running it if the log is locked.
+
 ---
 
 ## Supported Signal Formats
@@ -269,3 +285,6 @@ WhatsAppSignalBot/
 5. **Monitor your trades.** Check the EA regularly.
 6. **Use proper risk management.** Start with 0.01 lots and low risk percentage.
 7. **The EA must be compiled in MetaEditor on your machine.** Python tests pass, but MQL5 compilation and demo testing are your responsibility.
+
+
+python clean_ea_trade_log.py 3
