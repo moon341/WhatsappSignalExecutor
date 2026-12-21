@@ -35,7 +35,7 @@ input int    MagicNumber     = 12345;
 input int    PollSeconds     = 1;              // check every second
 input int    PendingOrderExpiryMinutes = 120; // 0 disables expiry; pending orders older than this are removed
 input int    HoldSignalExpiryMinutes = 120;   // 0 disables expiry; queued signals older than this are removed
-input int    EntryOffsetPoints = 2;           // limit entry distance from entry_min/entry_max in points (0 disables offset)
+input int    EntryOffsetPoints = 2;           // direct price offset from entry_min/entry_max (legacy name; 0 disables offset)
 input double TPShiftDistance = 1.00;           // shift TP to the next level when current TP is within this price distance
 input double TrailingStopPrice = 7.00;        // fixed gold price distance in XAUUSD price units (0 disables trailing)
 input double BreakEvenDistance = 7.00;         // distance required before moving SL to break-even
@@ -1299,8 +1299,11 @@ void CheckPendingSignals()
          WriteSignalEvent(signal.signalId, "pending_triggered|signalId=" + signal.signalId + "|side=" + signal.side + "|ask=" + DoubleToString(ask, Digits()) + "|bid=" + DoubleToString(bid, Digits()));
          WriteSignalEvent(signal.signalId, "signal_state|signalId=" + signal.signalId + "|status=TRIGGERED|side=" + signal.side + "|chosenEntry=" + DoubleToString((StringToUpper(signal.side) == "BUY" || signal.side == "LONG") ? ask : bid, Digits()));
 
-         ProcessSignalLine(signal.signalLine);
-         RemovePendingSignal(signal.signalId);
+         if(ProcessSignalLine(signal.signalLine, true))
+            RemovePendingSignal(signal.signalId);
+         else
+            Print("SimpleSignalTrader: triggered signal remains queued after order failure; will retry. signalId=",
+                  signal.signalId);
       }
    }
 }
@@ -1467,7 +1470,7 @@ void ProcessSignalFile(const string content)
 }
 
 //+------------------------------------------------------------------+
-void ProcessSignalLine(const string line)
+bool ProcessSignalLine(const string line, const bool executeAtMarket = false)
 {
    string parts[];
    int partCount = StringSplit(line, '|', parts);
@@ -1486,7 +1489,7 @@ void ProcessSignalLine(const string line)
       Print("SimpleSignalTrader: invalid signal format, expected id|timestamp|symbol|side|entry_type|entry_min|entry_max|sl|sl_type|tps|tp_type|move_to_be|confidence|raw_text -> ", line);
       if(StringLen(signalId) > 0)
          WriteSignalEvent(signalId, "signal_state|signalId=" + signalId + "|status=INVALID_FORMAT|field_count=" + IntegerToString(partCount));
-      return;
+      return(true);
    }
 
    string symbol   = parts[2];
@@ -1510,7 +1513,7 @@ void ProcessSignalLine(const string line)
    {
       //Print("SimpleSignalTrader: invalid side -> ", side, " rawLine=", line);
       WriteSignalEvent(signalId, "signal_state|signalId=" + signalId + "|status=REJECTED|reason=INVALID_SIDE|side=" + side);
-      return;
+      return(true);
    }
 
    string tradeSymbol = GetTradeSymbol();
@@ -1518,7 +1521,7 @@ void ProcessSignalLine(const string line)
    {
       Print("SimpleSignalTrader: symbol mismatch, configured trade symbol=", tradeSymbol, " signal symbol=", symbol, " skipping.");
       WriteSignalEvent(signalId, "signal_state|signalId=" + signalId + "|status=REJECTED|reason=SYMBOL_MISMATCH|signal_symbol=" + symbol + "|configured_symbol=" + tradeSymbol);
-      return;
+      return(true);
    }
 
    double unitVolume = LotSize > 0 ? LotSize : 0.01;
@@ -1562,8 +1565,10 @@ void ProcessSignalLine(const string line)
    double bid = SymbolInfoDouble(tradeSymbol, SYMBOL_BID);
    double currentPrice = isBuy ? ask : bid;
    double price = currentPrice;
-   bool isLimit = true;
-   bool isMarket = false;
+   bool priceInsideEntryRange = (entryMin > 0 && entryMax > 0 &&
+                                 currentPrice >= entryMin && currentPrice <= entryMax);
+   bool isMarket = (executeAtMarket || priceInsideEntryRange);
+   bool isLimit = !isMarket;
    double minTick = SymbolInfoDouble(tradeSymbol, SYMBOL_POINT);
    if(minTick <= 0)
       minTick = 0.01; // safe fallback for XAUUSD / gold-style price resolution
@@ -1572,7 +1577,6 @@ void ProcessSignalLine(const string line)
    if(entryMin > 0 && entryMax > 0 && isLimit)
    {
       double offsetDistance = (double)EntryOffsetPoints;
-      Print("offsetDistance",offsetDistance);
       if(isBuy)
       {
          // BUY: start at entryMax minus the configured point offset.
@@ -1608,7 +1612,7 @@ void ProcessSignalLine(const string line)
             price = 0.0;
       }
    }
-   else if(entryMin > 0)
+   else if(entryMin > 0 && isLimit)
    {
       price = entryMin;
    }
@@ -1660,28 +1664,28 @@ void ProcessSignalLine(const string line)
          WriteSignalEvent(signalId, "queued_pending_signal|signalId=" + signalId + "|side=" + side + "|entryMin=" + DoubleToString(entryMin, Digits()) + "|entryMax=" + DoubleToString(entryMax, Digits()) + "|entryOffsetPoints=" + IntegerToString(EntryOffsetPoints) + "|holdExpiryMinutes=" + IntegerToString(HoldSignalExpiryMinutes > 0 ? HoldSignalExpiryMinutes : PendingOrderExpiryMinutes));
          WriteSignalEvent(signalId, "signal_state|signalId=" + signalId + "|status=QUEUED_PENDING|side=" + side + "|entryMin=" + DoubleToString(entryMin, Digits()) + "|entryMax=" + DoubleToString(entryMax, Digits()) + "|entryOffsetPoints=" + IntegerToString(EntryOffsetPoints));
       }
-      return;
+      return(true);
    }
 
    if(!EnableTrading)
    {
       Print("SimpleSignalTrader: trading disabled, skipping order execution.");
       WriteSignalEvent(signalId, "signal_state|signalId=" + signalId + "|status=SKIPPED|reason=TRADING_DISABLED");
-      return;
+      return(true);
    }
 
    if(IsSignalAlreadyProcessed(signalId))
    {
       Print("SimpleSignalTrader: already processed signalId=", signalId, " skipping duplicate.");
       WriteSignalEvent(signalId, "signal_replay_skipped|reason=already_processed");
-      return;
+      return(true);
    }
 
-   if(IsSignalPending(signalId))
+   if(!executeAtMarket && IsSignalPending(signalId))
    {
       Print("SimpleSignalTrader: signalId=", signalId, " already pending; skipping duplicate queued copy.");
       WriteSignalEvent(signalId, "signal_replay_skipped|reason=already_pending");
-      return;
+      return(true);
    }
 
    bool result = false;
@@ -1708,7 +1712,7 @@ void ProcessSignalLine(const string line)
                   " entryMin=", DoubleToString(entryMin, Digits()), " entryMax=", DoubleToString(entryMax, Digits()),
                   " ask=", DoubleToString(ask, Digits()), " bid=", DoubleToString(bid, Digits()));
             WriteSignalEvent(signalId, "signal_state|signalId=" + signalId + "|status=SKIPPED|reason=NO_VALID_LIMIT_PRICE|entry_min=" + DoubleToString(entryMin, Digits()) + "|entry_max=" + DoubleToString(entryMax, Digits()));
-            return;
+            return(true);
          }
       }
       else
@@ -1746,7 +1750,9 @@ void ProcessSignalLine(const string line)
       Print("SimpleSignalTrader: order failed -> ", trade.ResultRetcode(), " comment=", trade.ResultComment());
       WriteSignalEvent(signalId, "order_failed|signalId=" + signalId + "|retcode=" + IntegerToString((int)trade.ResultRetcode()) + "|comment=" + trade.ResultComment());
       WriteSignalEvent(signalId, "signal_state|signalId=" + signalId + "|status=FAILED|side=" + side);
+      return(!executeAtMarket);
    }
+   return(true);
 }
 
 //+------------------------------------------------------------------+

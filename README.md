@@ -199,7 +199,7 @@ When signals use pips ("TP.1 90 PIPS"), the EA calculates absolute prices from t
 When "AFTER TP.1 SL MOVE TO BE" is detected, the EA automatically moves the stop loss to break-even (entry + small buffer) after price moves 50% toward TP1.
 
 ### LIMIT Orders
-"BUY LIMIT" signals create pending limit orders at the entry zone price, not market orders.
+"BUY LIMIT" signals received outside the entry zone create pending limit orders. If the current quote is already inside the zone, or a queued signal later reaches the zone, the EA submits a market order at that time. Despite its legacy name, `EntryOffsetPoints` is a direct price offset: `2` means subtract or add `2.00` to the quoted price.
 
 ### Entry Zone Protection
 When `SkipIfOutsideZone=true`, market orders are skipped if the current price is outside the signal's entry zone.

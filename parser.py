@@ -73,7 +73,9 @@ class TradeSignal:
             return 0.0
 
         pip_amount = pip_value * self.pip_to_price_ratio
-        base_price = self.entry_min if self.side == "BUY" else self.entry_max
+        base_price = self.entry_min
+        if is_stop_loss and self.side != "BUY":
+            base_price = self.entry_max
         if not base_price:
             base_price = self.entry_min or self.entry_max
         if not base_price:
@@ -283,22 +285,21 @@ class SignalParser:
         )
 
         # Take profit patterns
-        # Numbered TPs with dots: "TP.1 90 PIPS" or "TP.1: 90 PIPS"
-        # Also handles "TP1 90 PIPS" and "TP 1 90 PIPS"
+        # Numbered TPs: "TP.1 90 PIPS", "TP:1 90 PIPS", or "TP 1 90 PIPS"
         self.re_tp_numbered_pips = re.compile(
-            r'(?:TP|TAKE\s*PROFIT|T/P)\s*\.?\s*(\d+)\s*[:\s\-]+\s*'
+            r'(?:TP|TAKE\s*PROFIT|T/P)\s*[.:]?\s*(\d+)\s*[:\s\-]+\s*'
             r'(\d+(?:\.\d+)?)\s*PIPS?',
             re.IGNORECASE
         )
-        # Numbered TPs with absolute prices: "TP1 4354" or "TP.1: 4354"
+        # Numbered TPs with absolute prices, including a colon before the number.
         self.re_tp_numbered_price = re.compile(
-            r'(?:TP|TAKE\s*PROFIT|T/P)\s*\.?\s*(\d+)\s*[:\s\-]+\s*'
+            r'(?:TP|TAKE\s*PROFIT|T/P)\s*[.:]?\s*(\d+)\s*[:\s\-]+\s*'
             r'(\d{3,5}(?:\.\d{1,5})?)',
             re.IGNORECASE
         )
-        # Numbered TP that is OPEN: "TP.3 OPEN" or "TP3 OPEN"
+        # Numbered TP that is OPEN, including a colon before the number.
         self.re_tp_numbered_open = re.compile(
-            r'(?:TP|TAKE\s*PROFIT|T/P)\s*\.?\s*(\d+)\s*[:\s\-]*\s*OPEN',
+            r'(?:TP|TAKE\s*PROFIT|T/P)\s*[.:]?\s*(\d+)\s*[:\s\-]*\s*OPEN',
             re.IGNORECASE
         )
         # List TPs (slash or comma): "TP: 2345/2355/2365" or "TP: 2360, 2370, 2380"
