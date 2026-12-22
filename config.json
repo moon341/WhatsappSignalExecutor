@@ -33,7 +33,7 @@
     "ignore_case": true,
     "min_confidence": 0.4,
     "pip_value": 1.0,
-    "pip_to_price_ratio": 0.01,
+    "pip_to_price_ratio": 0.1,
     "max_limit_sl_distance": 7.0,
     "limit_sl_cap_distance": 7.0
   },

@@ -412,6 +412,23 @@ def test_tp_dot_notation():
     print("PASS: test_tp_dot_notation")
 
 
+def test_tp_colon_before_numbered_pips():
+    """Test numbered pips TPs where the source puts a colon before the TP number."""
+    parser = SignalParser(default_symbol="XAUUSDm", pip_to_price_ratio=0.1)
+    msg = """GOLD Touch and Go
+SELL LIMIT:3643.70-4647.70
+SL:60 pips out from end of zone.
+TP.1 90 PIPS, TP:2 130 PIPS, TP.3 OPEN
+AFTER TP.1 SL MOVE TO BE.
+Must put Break even after running +80 pips from the zone"""
+    sig = parser.parse(msg)
+    assert sig is not None
+    assert sig.take_profits == [90.0, 130.0, 0.0]
+    assert sig.tp_type == "PIPS"
+    assert "|4653.70000|PRICE|3634.70000/3630.70000/0.00000|PRICE|" in sig.to_pipe_string()
+    print("PASS: test_tp_colon_before_numbered_pips")
+
+
 def test_tp_open():
     """Test OPEN TP (no fixed target)."""
     parser = SignalParser(min_confidence=0.3)
@@ -786,6 +803,7 @@ if __name__ == "__main__":
     test_sell_limit_format()
     test_pips_sl()
     test_tp_dot_notation()
+    test_tp_colon_before_numbered_pips()
     test_tp_open()
     test_move_to_be()
     test_abbreviated_zone()
