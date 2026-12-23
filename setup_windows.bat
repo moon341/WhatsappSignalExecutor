@@ -23,14 +23,18 @@ echo.
 REM Copy all project files
 echo [2/5] Copying project files...
 copy /Y "%~dp0monitor.py" "%PROJECT_DIR%\"
+copy /Y "%~dp0wechat_monitor.py" "%PROJECT_DIR%\"
 copy /Y "%~dp0parser.py" "%PROJECT_DIR%\"
 copy /Y "%~dp0signal_writer.py" "%PROJECT_DIR%\"
 copy /Y "%~dp0test_parser.py" "%PROJECT_DIR%\"
+copy /Y "%~dp0test_ai_parser.py" "%PROJECT_DIR%\"
+copy /Y "%~dp0test_wechat_monitor.py" "%PROJECT_DIR%\"
 copy /Y "%~dp0requirements.txt" "%PROJECT_DIR%\"
 copy /Y "%~dp0README.md" "%PROJECT_DIR%\"
 copy /Y "%~dp0config.example.json" "%PROJECT_DIR%\"
 copy /Y "%~dp0start_monitor.bat" "%PROJECT_DIR%\"
-copy /Y "%~dp0XAUUSD_SignalTrader.mq5" "%PROJECT_DIR%\"
+copy /Y "%~dp0start_wechat_monitor.bat" "%PROJECT_DIR%\"
+copy /Y "%~dp0SimpleSignalTrader.mq5" "%PROJECT_DIR%\"
 if not exist "%PROJECT_DIR%\config.json" copy "%PROJECT_DIR%\config.example.json" "%PROJECT_DIR%\config.json"
 echo Done.
 echo.
@@ -60,9 +64,9 @@ echo ============================================
 echo.
 echo Next steps:
 echo 1. Edit %PROJECT_DIR%\config.json with your settings
-echo    - Set group_name to your WhatsApp group name
+echo    - Set wechat.group_names to the chats you want to monitor
 echo    - Set signal_file.output_path to your MT5 MQL5\Files folder
-echo 2. Copy XAUUSD_SignalTrader.mq5 to your MT5 Experts folder
+echo 2. Copy SimpleSignalTrader.mq5 to your MT5 Experts folder
 echo    (File → Open Data Folder → MQL5\Experts)
 echo 3. Compile the EA in MetaEditor (F7)
 echo 4. Attach EA to XAUUSD chart in MT5
