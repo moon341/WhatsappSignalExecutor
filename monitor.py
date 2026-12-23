@@ -1433,6 +1433,15 @@ def main():
     config = load_config(config_path, extra_local_paths)
     setup_logging(config)
 
+    if not config.get("whatsapp", {}).get("enabled", False):
+        if config.get("wechat", {}).get("enabled", False):
+            logger.info("WhatsApp monitoring is disabled; starting the WeChat monitor.")
+            from wechat_monitor import main as wechat_main
+            wechat_main()
+        else:
+            logger.info("WhatsApp and WeChat monitoring are both disabled.")
+        return
+
     monitor = WhatsAppMonitor(config)
     monitor.config_path = os.path.abspath(config_path)
 

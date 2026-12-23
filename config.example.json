@@ -1,5 +1,6 @@
 {
   "whatsapp": {
+    "enabled": false,
     "group_name": "YOUR_GROUP_NAME_HERE",
     "group_names": ["YOUR_GROUP_NAME_HERE", "SECOND_GROUP_NAME"],
     "browser": "firefox",
@@ -11,6 +12,14 @@
     "browser_memory_log_interval_seconds": 60,
     "browser_refresh_memory_mb": 2500,
     "browser_refresh_interval_seconds": 7200
+  },
+  "wechat": {
+    "enabled": false,
+    "group_name": "YOUR_WECHAT_GROUP_NAME_HERE",
+    "group_names": ["YOUR_WECHAT_GROUP_NAME_HERE"],
+    "window_title": "微信",
+    "poll_interval_seconds": 3,
+    "clear_signal_queue_on_startup": false
   },
   "signal_file": {
     "output_path": "C:\\Users\\YOUR_USERNAME\\AppData\\Roaming\\MetaQuotes\\Terminal\\YOUR_TERMINAL_ID\\MQL5\\Files\\signals.txt",

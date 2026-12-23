@@ -1,17 +1,20 @@
 # WhatsApp to MT5 Signal Bridge for XAUUSD (Gold)
 
-Automatically reads trade signals from a WhatsApp group, parses them, and executes trades in MetaTrader 5.
+> WhatsApp monitoring is disabled by default. WeChat desktop monitoring is the
+> active target; set `wechat.enabled` to `true` in `config.json` to start it.
+
+Automatically reads trade signals from configured WeChat desktop or WhatsApp chats, parses them, and executes trades in MetaTrader 5.
 
 ## How It Works
 
 ```
-WhatsApp Group → Python Monitor (WhatsApp Web) → Signal Parser → Signal File → MT5 Expert Advisor → Trade Execution
+WeChat/WhatsApp Chat → Python Monitor → Signal Parser → Signal File → MT5 Expert Advisor → Trade Execution
 ```
 
-1. **Python Monitor** (`monitor.py`) opens WhatsApp Web in Chrome, monitors your gold signals group for new messages
+1. **Python Monitor** (`monitor.py`) reads messages from the enabled WeChat desktop or WhatsApp monitor
 2. **Signal Parser** (`parser.py`) extracts buy/sell direction, entry zone, stop loss, and take profit levels — handling both absolute prices and pips-based values
 3. **Signal Writer** (`signal_writer.py`) writes parsed signals to a file in the MT5 `MQL5/Files` folder with atomic writes and rollback safety
-4. **MT5 Expert Advisor** (`XAUUSD_SignalTrader.mq5`) reads the file and automatically executes trades with safety guardrails
+4. **MT5 Expert Advisor** (`SimpleSignalTrader.mq5`) reads the file and automatically executes trades with safety guardrails
 
 ---
 
@@ -19,9 +22,10 @@ WhatsApp Group → Python Monitor (WhatsApp Web) → Signal Parser → Signal Fi
 
 - **Windows 10 or 11**
 - **Python 3.9+** — [Download from python.org](https://www.python.org/downloads/) (check "Add Python to PATH" during install)
-- **Google Chrome** — [Download](https://www.google.com/chrome/)
+- **Google Chrome** — [Download](https://www.google.com/chrome/) if using WhatsApp Web
 - **MetaTrader 5** — installed and running
-- **WhatsApp account** — with access to the signals group on your phone
+- **WeChat desktop app** — logged in, if using the WeChat monitor
+- **WhatsApp account** — with access to the signals group on your phone, if using the WhatsApp monitor
 
 ---
 
@@ -36,15 +40,16 @@ cd C:\WhatsAppSignalBot
 setup_windows.bat
 ```
 
-This creates the directory structure, installs Python dependencies, creates the Chrome profile folder, and runs parser tests.
+This creates the directory structure, installs Python dependencies, creates the browser profile folders, and runs parser tests.
 
 ### Step 2: Configure
 
 Open `config.json` in Notepad and edit:
 
-1. **`group_name`** — Set to your WhatsApp group name (case-insensitive)
-2. **`signal_file.output_path`** — Set to your MT5 Files folder path
-3. **AI key** — keep your real Groq key out of Git by using `.env` or `config.local.json`
+1. **`wechat.enabled`** — Set to `true` to enable WeChat monitoring.
+2. **`wechat.group_names`** — Set to the WeChat chat names to monitor.
+3. **`signal_file.output_path`** — Set to your MT5 Files folder path
+4. **AI key** — keep your real Groq key out of Git by using `.env` or `config.local.json`
 
 To find your MT5 Files folder:
 - Open MT5 → **File → Open Data Folder** → navigate to `MQL5\Files`
@@ -73,14 +78,14 @@ The app automatically checks `config.local.json` and `GROQ_API_KEY` before using
 ### Step 3: Install the EA
 
 1. In MT5: **File → Open Data Folder** → `MQL5\Experts`
-2. Copy `XAUUSD_SignalTrader.mq5` there
+2. Copy `SimpleSignalTrader.mq5` there
 3. Open MetaEditor (F4), open the file, press **F7** to compile
 4. Verify: "0 errors, 0 warnings"
 
 ### Step 4: Attach EA to Chart
 
 1. Open a XAUUSD chart in MT5
-2. Drag `XAUUSD_SignalTrader` from Navigator → Expert Advisors onto the chart
+2. Drag `SimpleSignalTrader` from Navigator → Expert Advisors onto the chart
 3. Check "Allow Algorithmic Trading" in the Common tab
 4. Review inputs in the Inputs tab
 5. Click OK
@@ -93,11 +98,13 @@ cd C:\WhatsAppSignalBot
 start_monitor.bat
 ```
 
-**First run:** Chrome opens WhatsApp Web. Scan the QR code (WhatsApp → Settings → Linked Devices → Link a Device). The session persists for future runs.
+WhatsApp is disabled by default. When WeChat is enabled and WhatsApp is disabled,
+`python monitor.py` (or `start_monitor.bat`) starts the WeChat reader. WeChat must
+already be logged in. You can also launch it directly with `python wechat_monitor.py`.
 
-The monitor refreshes the WhatsApp Web page in the existing browser session when its configured runtime or memory threshold is reached, instead of routinely restarting the browser. If the refresh cannot restore the logged-in view, it falls back to a full browser restart. Configure `browser_refresh_interval_seconds` and `browser_refresh_memory_mb` in the `whatsapp` section; the previous `browser_restart_*` setting names are still accepted for existing configs.
+For WhatsApp, the monitor refreshes the WhatsApp Web page in the existing browser session when its configured runtime or memory threshold is reached, instead of routinely restarting the browser. If the refresh cannot restore the logged-in view, it falls back to a full browser restart. Configure `browser_refresh_interval_seconds` and `browser_refresh_memory_mb` in the `whatsapp` section; the previous `browser_restart_*` setting names are still accepted for existing configs.
 
-While the monitor is running, use its console to manage groups: `add <group name>`, `remove <group name>`, `groups`, or `help`. Group changes are saved to the active `config.json` and take effect on the next polling cycle.
+While the WhatsApp monitor is running, use its console to manage groups: `add <group name>`, `remove <group name>`, `groups`, or `help`. Group changes are saved to the active `config.json` and take effect on the next polling cycle.
 
 ### Trade Dashboard History
 
@@ -207,6 +214,26 @@ When `SkipIfOutsideZone=true`, market orders are skipped if the current price is
 ### Atomic File Writes
 Signal files are written to a temp file first, then atomically renamed. The EA never reads a partially written file. If the write fails (e.g., MT5 is reading), it retries automatically.
 
+### AI Parser Status
+The included `ai_parser.py` is a placeholder and currently delegates to the regex parser; it does not make API requests. AI API credentials are not used by this implementation.
+
+## WeChat Desktop Monitor
+
+The Windows WeChat reader uses `wechatauto-replica`'s read-only local message
+listener and the same parser and `signals.txt` queue as the WhatsApp monitor.
+The reader requires WeChat to be logged in. Its first run reads local database
+keys from the Weixin process and stores a local key cache; chat messages remain
+local to this monitor.
+
+1. Open and log in to the WeChat desktop app.
+2. Configure `wechat.group_names` in `config.json` with the exact chat names.
+3. Install dependencies with `pip install -r requirements.txt`.
+4. Start the reader with `python wechat_monitor.py`.
+
+On first startup, the listener starts from the latest message in each configured
+chat, so earlier history is not replayed. New text messages are parsed and
+written to the MT5 queue; a local watermark prevents replay after restart.
+
 ---
 
 ## Testing
@@ -217,6 +244,11 @@ cd C:\WhatsAppSignalBot
 python test_parser.py
 ```
 25 tests covering real signal formats and edge cases.
+
+### Test the WeChat Reader
+```cmd
+python -m unittest test_wechat_monitor
+```
 
 ### Test on Demo Account
 1. Open a demo account in MT5
@@ -233,15 +265,18 @@ python test_parser.py
 ```
 WhatsAppSignalBot/
 ├── monitor.py                  ← WhatsApp Web monitor (main script)
+├── wechat_monitor.py           ← WeChat desktop message monitor
 ├── parser.py                   ← Signal parser
 ├── signal_writer.py            ← Atomic signal file writer
 ├── test_parser.py              ← 25 parser tests
+├── test_wechat_monitor.py      ← WeChat reader tests
 ├── config.example.json         ← Example configuration
 ├── config.json                 ← Your configuration
 ├── requirements.txt            ← Python dependencies
-├── XAUUSD_SignalTrader.mq5     ← MT5 Expert Advisor
+├── SimpleSignalTrader.mq5      ← MT5 Expert Advisor
 ├── setup_windows.bat           ← Windows setup script
 ├── start_monitor.bat           ← Monitor launcher
+├── start_wechat_monitor.bat    ← WeChat monitor launcher
 └── README.md                   ← This file
 ```
 
